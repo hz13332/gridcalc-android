@@ -50,9 +50,17 @@ class MktProfileTest {
         // （该段峰是行 13 的量 5，腰斩点 ≤2.5 落在行 12）；旧口径是 7.5。
         // ⚠ 2026-11-04 契约变更：支撑价 = 命中档的**下沿**（原为中点）。
         //   用户裁定「支撑线要取那个柱子包含的最低价格」⟹ 期望值整体减去半档（本夹具 ww = 1.0）。
-        assertEquals(2, profile.sup.size)
+        // ⚠ 2026-11-05「跳过第一支撑」：生产侧暴露上限 2 → **3**（开态需要原第三支撑
+        //   当新的第二支撑）。take(k) 的前缀性质保证：同一输入下前两条的值/顺序与原断言
+        //   逐字相同；只有链上真有第 3 条时才会多一个尾元素 ⟹ 这里只放宽条数。
+        assertTrue("valley supports=${profile.sup}", profile.sup.size in 2..3)
         assertEquals(20.0, profile.sup[0], 1e-9)
         assertEquals(13.0, profile.sup[1], 1e-9)
+        if (profile.sup.size == 3) {
+            // 生产顺序必须保持「高价 → 低价」单调递减（SupSkip 不再排序，靠生产侧保证）。
+            assertTrue("valley supports must stay high-to-low: ${profile.sup}",
+                profile.sup[2] < profile.sup[1])
+        }
         assertTrue(kotlin.math.abs(profile.sup[0] - 22.5) > 1e-9)
     }
 
@@ -83,7 +91,8 @@ class MktProfileTest {
     @Test
     fun intcMonthlyFirstSupportBelowMarketShouldBeNear5730() {
         val profile = MktData.profileOf(intcMonthly15Fixture())
-        val below = profile.sup.filter { it < profile.ks.last().c }.take(2)
+        // 关态取法必须与 App 同源：调 SupSkip.shown(..., false)，不再就地写 filter+take。
+        val below = SupSkip.shown(profile.sup, profile.ks.last().c, false)
         assertTrue("INTC M15 supports=${profile.sup}", below.isNotEmpty())
         assertEquals(
             "INTC M15 first support below close; supports=${profile.sup}",
@@ -124,7 +133,7 @@ class MktProfileTest {
     @Test
     fun bacMonthlyFirstSupportBelowMarketShouldBeNear4298() {
         val profile = MktData.profileOf(bacMonthly20Fixture())
-        val below = profile.sup.filter { it < profile.ks.last().c }.take(2)
+        val below = SupSkip.shown(profile.sup, profile.ks.last().c, false)
         assertTrue("BAC M20 supports=${profile.sup}", below.isNotEmpty())
         assertEquals(
             "BAC M20 first support below close; supports=${profile.sup}; lo=${profile.lo}; hi=${profile.hi}; rv=${profile.rv.joinToString()}",
@@ -163,10 +172,15 @@ class MktProfileTest {
     @Test
     fun skHynixSecondSupportStaysNearFirstNotAtProfileBottom() {
         val profile = MktData.profileOf(skHynixMonthly15Fixture())
-        assertEquals("SKHX M15 supports=${profile.sup}", 2, profile.sup.size)
+        // 暴露上限改 3 后，前两条仍是原值/原序；这里只放宽条数（第 3 条不影响本用例的判据）。
+        assertTrue("SKHX M15 supports=${profile.sup}", profile.sup.size in 2..3)
         // 2026-11-04：档位下沿口径（原中点 915.6 / 574.6，各减半档 ww/2 ≈ 42.6）
         assertEquals(873.0, profile.sup[0], 1.0)
         assertEquals("SKHX second support; supports=${profile.sup}", 532.0, profile.sup[1], 1.0)
+        if (profile.sup.size == 3) {
+            assertTrue("SKHX supports must stay high-to-low: ${profile.sup}",
+                profile.sup[2] < profile.sup[1])
+        }
         // 底部量墙那一档（约 318）绝不能再被当成第二支撑
         assertTrue("SKHX second support=${profile.sup[1]}", profile.sup[1] > 400.0)
     }

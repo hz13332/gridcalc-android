@@ -674,6 +674,44 @@ object MktData {
         val dayOk: Boolean = false
     ) {
         /**
+         * ⚠ 2026-11-06 用户实报「标签/价格更新但 K 线不更新、重进退回」的直接根因：
+         *   `/info` 在收盘后可能**滞后一天**（实测 NVDA：historical 最新日线 11/05，
+         *   `/info.lastTradeTimestamp = Nov 4, 2026`），而旧逻辑只看「美东今天/昨天」的
+         *   `dayOk` ⟹ 11/04 的旧报价仍被接受，压过 historical 已更新的 11/05 批次。
+         *   本函数从 `lastTradeTimestamp` 解析出**成交日**（美东），供 [olderThanBatch] 判断。
+         *
+         * @return 美东当天的毫秒时间戳；解析失败返回 0（调用方按「无法判断」处理，不拒收）。
+         */
+        fun tradeDateMs(): Long {
+            val src = tradeTs.trim()
+            if (src.isEmpty()) return 0L
+            val m = Regex("^([A-Za-z]{3})\\s+(\\d{1,2}),\\s+(\\d{4})").find(src) ?: return 0L
+            val f = java.text.SimpleDateFormat("MMM d, yyyy", Locale.US)
+            f.timeZone = java.util.TimeZone.getTimeZone("GMT-4")   // 美东（与 /info 的 ET 同口径）
+            f.isLenient = false
+            return try {
+                f.parse(m.value)?.time ?: 0L
+            } catch (_: Exception) {
+                0L
+            }
+        }
+
+        /**
+         * 报价是否**早于历史批次的最新交易日**（[batchT] = `LastDaily.t`）。
+         *
+         * - `batchT <= 0`（还没有历史日线）→ **false**，保持旧行为（不拒收）；
+         * - 报价日期不可解析（[tradeDateMs] == 0）→ **false**，同样回退旧行为；
+         * - 只有「解析出的日期 < batchT」才判早 ⟹ 收盘后滞后一天的旧报价会被拒。
+         *
+         * ⚠ 日期精度是「天」：报价按美东 0 点解析、batchT 按 UTC 0 点，同一天永远不判早
+         *   （美东 0 点 = 04:00Z > UTC 0 点），上一交易日才会判早。
+         */
+        fun olderThanBatch(batchT: Long): Boolean {
+            val td = tradeDateMs()
+            return batchT > 0L && td > 0L && td < batchT
+        }
+
+        /**
          * 报价本身是否还新鲜：取回后 5 分钟内可复用。
          * ⚠ 与 `MktCache` 的 TTL（5 分钟）**取齐** —— 两者错开时会出现
          *   「K 线还在缓存里（这一轮不发任何请求）而报价已过期」的窗口，屏上就从
@@ -711,6 +749,71 @@ object MktData {
     }
 
     /**
+     * ⚠ 2026-11-06 用户实报「美股行情页标签/价格更新但 K 线不更新、重新进入数据退回去」。
+     *
+     * [LastDaily] = **历史批次实际覆盖到的最新一个日线交易日**（`fetchNasdaq` 拿到 `daily`
+     * 后按 `t` 排序再取末根；`prevClose` 是它前一根日线的收盘）。屏上价格/涨跌/源名日期
+     * 必须与「图/支撑所用的那一批历史」同一天，不能拿滞后一天的 `/info` 报价盖上去。
+     *
+     * - 写者唯一：`fetchNasdaq`（美股唯一腿）。
+     * - 键 = 大写品种代码，容量 40（与 LIVE / MktCache / MktSave 同量级）。
+     * - 只读：[lastDailyOf] / [liveQuoteForBatch]；`putLastDaily` 为 internal，供同模块单测构造场景。
+     */
+    data class LastDaily(
+        val t: Long, val close: Double, val prevClose: Double,
+        /** 这个日线批次的**取数时刻**（写入时的本机毫秒）；与 `MktCache.atOf` 比较判缓存新旧。 */
+        val at: Long = 0L
+    )
+
+    private val LAST_DAILY = object : LinkedHashMap<String, LastDaily>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LastDaily>): Boolean =
+            size > LAST_DAILY_MAX
+    }
+    private const val LAST_DAILY_MAX = 40
+    private val lastDailyLock = Any()
+
+    fun lastDailyOf(sym: String): LastDaily? =
+        synchronized(lastDailyLock) { LAST_DAILY[sym.trim().uppercase(Locale.US)] }
+
+    internal fun putLastDaily(
+        sym: String, t: Long, close: Double, prevClose: Double,
+        at: Long = System.currentTimeMillis()
+    ) {
+        if (t <= 0L || !(close > 0.0)) return
+        synchronized(lastDailyLock) {
+            LAST_DAILY[sym.trim().uppercase(Locale.US)] =
+                LastDaily(t, close, prevClose, if (at > 0L) at else System.currentTimeMillis())
+        }
+    }
+
+    /**
+     * 2026-11-06：**缓存 vs 最新日线批次**的新鲜度判据（纯函数，单测覆盖）。
+     *
+     * 用户质疑「不该靠绕过 5 分钟缓存让 K 线更新」——正确口径是：
+     * 缓存命中时若 `LastDaily.at > cacheAt`，说明**已有一份比该缓存更新的日线批次**
+     * （典型：另一个周期/自选刷新拿到了新日线，而本键缓存还没更新）⟹ 先渲染缓存，
+     * 再后台刷新一次；否则缓存已新，**零 K 线请求**（手动进入也不硬闯）。
+     *
+     * @return true = 需要后台刷新一次；`cacheAt<=0`（缓存时刻未知）或 `lastDailyAt<=0` 时 false。
+     */
+    fun cacheOlderThanDaily(lastDailyAt: Long, cacheAt: Long): Boolean =
+        lastDailyAt > 0L && cacheAt > 0L && lastDailyAt > cacheAt
+
+    /**
+     * 2026-11-06：为屏上价格/涨跌/日期选一份**不早于历史批次**的报价。
+     *
+     * - 没有 LastDaily（还没取到历史）→ 返回 `q`（旧行为）；
+     * - `q == null` → null（无报价）；
+     * - 有 LastDaily 且 `q` 的成交日更早 → **null**（调用方必须改用 LastDaily 的
+     *   `close/prevClose/日期`，见 `MktPanel.renderAgg / t106PaintMeta / t2QuoteLabel`）。
+     */
+    fun liveQuoteForBatch(sym: String, q: LiveQuote?): LiveQuote? {
+        if (q == null) return null
+        val batchT = lastDailyOf(sym)?.t ?: 0L
+        return if (q.olderThanBatch(batchT)) null else q
+    }
+
+    /**
      * 行情页的实时价刷新（**缓存命中那一轮用**）。
      *
      * 【为什么需要它】行情页命中 `MktCache`（5 分钟）时**不发任何取数请求**，于是
@@ -736,8 +839,17 @@ object MktData {
                 //   已经有一份新鲜报价就不必再打一次 `/info`（同一品种在缓存命中那一轮
                 //   与紧随其后的重进之间，可能只隔几秒）。
                 fetchNasdaqInfo(su, LIVE_INFO_MS)?.let { q ->
-                    livePut(su, q)
-                    onGot(q)
+                    // ⚠ 2026-11-06：缓存命中路径也只接受「不早于历史批次」的报价；
+                    //   旧报价一律 clear（不回调），屏上维持 LastDaily 的收盘价/日期。
+                    val batchT = lastDailyOf(su)?.t ?: 0L
+                    if (q.olderThanBatch(batchT)) {
+                        clearLiveQuote(su)
+                        android.util.Log.i("MktQuote",
+                            "缓存命中刷新：报价 ${q.tradeDay} 早于历史批次，已丢弃 $su")
+                    } else {
+                        livePut(su, q)
+                        onGot(q)
+                    }
                 }
             } catch (_: Exception) {
                 // 实时价取不到**不是取数失败**（屏上降级成收盘价），但**不许完全静默** ——
@@ -899,7 +1011,14 @@ object MktData {
     fun fetchNasdaq(
         sym: String, tf: String, count: Int, timeoutMs: Int = 7000,
         stillCurrent: () -> Boolean = { true },
-        wantLive: Boolean = false
+        wantLive: Boolean = false,
+        /**
+         * 2026-11-06：是否把「最新日线」写进 LastDaily。
+         * 只有**行情页 K 线批次**（[acquire] → [fetchStocks]）传 true；
+         * `allTimeHigh` 这类辅助调用必须传 false —— 否则它会把 `LastDaily.at` 刷新到
+         * 缓存之后，令下一次缓存命中误判「日线批次更新」而多打一次 K 线请求。
+         */
+        recordLastDaily: Boolean = true
     ): List<VendorKs> {
         val n = max(5, min(FETCH_N, count))
         val symU = sym.trim().uppercase(Locale.US)
@@ -951,6 +1070,15 @@ object MktData {
             daily = nasdaqDaily(sym, fromdate, "etf", timeoutMs)
         }
         daily.sortBy { it.t }
+        // ⚠ 2026-11-06：记下「历史批次实际覆盖到的最新日线」——后面 `/info` 报价必须不早于它。
+        //   prevClose = 末根的前一根日线收盘（日涨跌口径 = close − prevClose，见 MktPanel）。
+        if (recordLastDaily && daily.isNotEmpty()) {
+            val last = daily.last()
+            val prevClose = if (daily.size >= 2) daily[daily.size - 2].c else 0.0
+            putLastDaily(symU, last.t, last.c, prevClose)
+            android.util.Log.i("MktQuote",
+                "日线批次 $symU t=${last.t} close=${last.c} prev=$prevClose")
+        }
         // ⚠⚠ 2026-10-15 **日线不能过 resampleDaily**：它的 else 分支是「按周并桶」（周一起点），
         //   tf="D" 落进去会把日线静默并成周线 —— 步长阈值 stepCloses 要的 260 根**日**收盘会
         //   变成 260 根**周**收盘（还凑够 ≥201 根，静默算错、不报错）。W/M/Q 才重采样，D 直通。
@@ -963,8 +1091,21 @@ object MktData {
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
-            // ⚠ 写者收成一个：只有 wantLive 的调用方（行情页）才写 LIVE
-            liveRef.get()?.let { livePut(symU, it) }
+            // ⚠ 写者收成一个：只有 wantLive 的调用方（行情页）才写 LIVE。
+            // ⚠⚠ 2026-11-06：报价日期早于「历史批次最新日线」时**不许 livePut**，必须 clear ——
+            //   收盘后 /info 可能滞后一天（实测 NVDA 历史 11/05、/info 11/04），
+            //   旧报价若留在 LIVE 会继续压过新批次，造成「价格/标签更新、K 线不更新」。
+            val q = liveRef.get()
+            val batchT = lastDailyOf(symU)?.t ?: 0L
+            android.util.Log.i("MktQuote",
+                "报价对账 $symU day=${q?.tradeDay} tradeDate=${q?.tradeDateMs()} batchT=$batchT older=${q?.olderThanBatch(batchT)}")
+            if (q != null && q.olderThanBatch(batchT)) {
+                clearLiveQuote(symU)
+                android.util.Log.i("MktQuote",
+                    "报价 ${q.tradeDay} 早于历史批次，已丢弃: $symU")
+            } else {
+                q?.let { livePut(symU, it) }
+            }
         }
         if (ks.size < 3) throw Exception("行情拉取失败(网络或品种名不对)")
         return listOf(VendorKs("NQ", ks.takeLast(n)))
@@ -1566,7 +1707,9 @@ private fun raceOk(
         // ⚠ 2026-10-15 t6：只透传给 Nasdaq 腿（实时价开关 + 序号闸，见 [fetchStocks]）。
         //   Naver 腿签名不动，行为逐字不变。
         wantLive: Boolean = false,
-        stillCurrent: () -> Boolean = { true }
+        stillCurrent: () -> Boolean = { true },
+        /** 2026-11-06：见 [fetchNasdaq] 的 recordLastDaily（辅助取数不得刷新 LastDaily.at）。 */
+        recordLastDaily: Boolean = true
     ): List<Pair<String, () -> List<VendorKs>>> {
         val ty = symType(sym.trim().uppercase(Locale.US))
         if (ty == "cmdty" || ty == "gold" || ty == "silver") return emptyList()
@@ -1593,7 +1736,8 @@ private fun raceOk(
         //   ⚠ 贵金属 / 大宗不走这里（见 [metalLegs]，东财单源）。
         if (ty == "stock") return listOf(
             srcKey("Nasdaq", ty) to {
-                fetchNasdaq(sym, tf, count, stillCurrent = stillCurrent, wantLive = wantLive)
+                fetchNasdaq(sym, tf, count, stillCurrent = stillCurrent,
+                    wantLive = wantLive, recordLastDaily = recordLastDaily)
             }
         )
         return emptyList()
@@ -1649,7 +1793,9 @@ private fun raceOk(
          * 请求序号闸（行情页传 `{ seq == reqSeq }`）：屏上画的是序号最新的那一轮，
          * 实时价也必须来自那一轮（慢的那轮不许把快的覆盖掉）。只在 `wantLive` 时用得上。
          */
-        stillCurrent: () -> Boolean = { true }
+        stillCurrent: () -> Boolean = { true },
+        /** 2026-11-06：见 [fetchNasdaq] 的 recordLastDaily。 */
+        recordLastDaily: Boolean = true
     ): List<VendorKs> {
         // ⚠ 已下线市场先给**明确提示**，不要走「该品种没有可用行情源」那条泛化文案 ——
         //   后者是"源挂了"的语义，用户会一直重试一个永远不会来的结果。
@@ -1661,7 +1807,8 @@ private fun raceOk(
             kk = kk.sortedBy { it.t }.takeLast(n)
             return if (kk.size < 3) null else VendorKs(v.v, kk)
         }
-        val legs = stockLegs(sym, tf, count, wantLive = wantLive, stillCurrent = stillCurrent)
+        val legs = stockLegs(sym, tf, count, wantLive = wantLive,
+            stillCurrent = stillCurrent, recordLastDaily = recordLastDaily)
         if (legs.isEmpty()) throw Exception("该品种没有可用行情源")
         // 反限流:刚失败的源短时不再投。**第一腿永远保留**——否则两源都被标失败时会一腿都不发、
         // 彻底取不到数而且没有任何东西来"解毒";记忆只用来排除次要源。
@@ -1946,7 +2093,8 @@ private fun raceOk(
         }
         // 其它:复用现役竞速腿,周期固定日线,条数 260(要 ≥201 才有 200 个日涨跌幅)
         val legs: List<Pair<String, () -> List<VendorKs>>> = try {
-            stockLegs(code, "D", STEP_BARS)
+            // 2026-11-06：步长阈值的辅助日线不得刷新 LastDaily.at（否则缓存命中被误判为"日线更新"）。
+            stockLegs(code, "D", STEP_BARS, recordLastDaily = false)
         } catch (_: Exception) { emptyList() }
         val all = if (legs.isEmpty()) {
             if (ty == "cmdty" || ty == "gold" || ty == "silver")
@@ -2217,7 +2365,7 @@ class StepR(val v: Double?, val why: String) {
                 "gold" -> fetchMetals("GC=F", "M", FETCH_N)
                 "silver" -> fetchMetals("SI=F", "M", FETCH_N)
                 "cmdty" -> fetchMetals(code, "M", FETCH_N)
-                else -> fetchStocks(code, "M", FETCH_N)
+                else -> fetchStocks(code, "M", FETCH_N, recordLastDaily = false)
             }
             var best = 0.0
             for (v in vs) for (r in v.k) if (r.h > best) best = r.h
@@ -3372,6 +3520,9 @@ class StepR(val v: Double?, val why: String) {
             }
         }
         try {
+            // 2026-11-06：可观测信号（用户报「重进 K 线不更新」时按 MktFeed 看有没有真取数）。
+            //   缓存命中路径不会打这一行 ⟹ 同一品种第二次进入应为 0 条。
+            android.util.Log.i("MktFeed", "K线真取数 $s0 tf=$tf")
             val vs = when (ty) {
                 "crypto" -> cryptoLegs(s0).mapNotNull { v ->
                     runCatching { fetchCryptoLeg(v, s0, tf, FETCH_N) }.getOrNull()
@@ -3604,8 +3755,17 @@ class StepR(val v: Double?, val why: String) {
             b = if (nxt >= 0) snapToValley(nxt) else nxt
         }
         // Profile.sup is the single producer consumed by both the chart and distance/link paths.
-        // Keep the established high-to-low discovery order, but expose only the nearest two
-        // rows so every downstream consumer receives the same bounded sequence.
+        // Keep the established high-to-low discovery order, but expose at most the nearest
+        // three rows so every downstream consumer receives the same bounded sequence.
+        //
+        // ⚠⚠ 2026-11-05 「跳过第一支撑」契约（spec §3）：暴露上限 2 → **3**。
+        //   原因：开态要显示两条线/两个数值（新第一 = 原第二、新第二 = 原第三），
+        //   若仍只暴露 2 条，B 最多 2 条、开态再丢掉最近一条后上限只剩 1 条 ⟹ 开态第二支撑恒为空，
+        //   与用户「改用原第二/第三支撑」的决定直接矛盾；而屏上最多只显示两条，也不需要 4。
+        //   `take(k)` 的**前缀性质**保证：同一输入下 `new.sup[0] == old.sup[0]`、
+        //   `new.sup[1] == old.sup[1]`（值/顺序/档位号全同）；只有链上真的有第 3 条时，
+        //   才会比改动前多一个尾元素。选择规则（现价下方过滤、跳过、取几条）**不在这里**，
+        //   唯一所有者是 `SupSkip`（SupSkip.kt），本函数只负责按生产顺序暴露候选。
         // ⚠⚠ 2026-11-04 用户裁定：支撑价取「所在档位的**最低价**」，不是档位中心。
         //   原话：「支撑线的价判定为哪个柱子的最下方的价格……那个柱子包含了一段的价格，
         //   我需要的是那个柱子包含的最低的价格」。
@@ -3615,7 +3775,9 @@ class StepR(val v: Double?, val why: String) {
         //     剖面高亮柱的下边 == 支撑线 == 支撑块里显示的数字，三处同一个值。
         //   ⚠ 这是**单一生产点**：图上线、支撑块、命中档高亮、自选页距离/联动取的全是这里，
         //     所以只改这一行就全局一致；别在绘制侧或 UI 侧再各自换算一次。
-        val supIdx = supRows.take(2)
+        // ⚠ 暴露上限 = 3（原 2）：多出的第 3 条只服务「跳过第一支撑」开态的新第二支撑，
+        //   关态消费方仍只取前两条（`SupSkip.shown(..., false)`），屏上行为不变。
+        val supIdx = supRows.take(3)
         val sup = supIdx.map { lo + ww * it }
         return Profile(rv, ru, rd, up, dn, lo, hi,
             lo + ww * (poc + 0.5), lo + ww * (up + 1), lo + ww * dn,

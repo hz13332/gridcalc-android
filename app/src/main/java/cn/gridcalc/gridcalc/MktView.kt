@@ -52,7 +52,14 @@ data class MktInfo(
     // 否则 UI 只能去切 ohlc 那个拼好的字符串(脆)。引擎/取数都没动,只是把已有的值多带一份。
     val o: Double = 0.0, val h: Double = 0.0,
     val l: Double = 0.0, val c: Double = 0.0,
-    val vol: Double = 0.0, val tEnd: Long = 0L
+    val vol: Double = 0.0, val tEnd: Long = 0L,
+    /**
+     * `|B|` = **跳过前**现价下方支撑条数（`B = [p ∈ sup | p < 现价]`，见 [SupSkip.below]）。
+     * ⚠ 只在 `MktPanel` 做空态归因用（区分「腰斩法未命中」与「被跳过掏空」），
+     *   不参与任何显示数值；**禁止**在 `MktPanel` 里拿 `supShow` 反推它（信息已丢失）。
+     * 追加在末尾，既有字段顺序/含义未动。
+     */
+    val supBelowCount: Int = 0
     /*
      * ⚠ 墓碑 · 2026-10-12 —— 这里原是 `hidden: Int`（「被尺度带剔除、没上屏的根数」），
      *   原样透传 Profile.hidden。尺度带已按用户裁定选 A 删除（裁定原文见
@@ -70,6 +77,16 @@ class MktView @JvmOverloads constructor(
     private var crossPy: Float? = null
 
     var onInfo: ((MktInfo) -> Unit)? = null
+
+    /**
+     * 「跳过第一支撑」的**唯一入参**（默认关）。
+     *
+     * ⚠ 唯一写者 MktPanel 开关监听器与初始化（spec §10）；开关值不经 SharedPreferences
+     *   （绘制层只吃本字段）；既有 onFill() 读 theme 的口径保留。
+     * ⚠ 置位后必须由写者 `invalidate()`：下一帧 onDraw 会经 [SupSkip.shownPairs] 重算
+     *   线/高亮/`MktInfo.supShow`，不重新取数。
+     */
+    var skipFirstSup: Boolean = false
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -563,11 +580,15 @@ class MktView @JvmOverloads constructor(
         //   浮点反推 `((p-lo)/step).toInt()` 在边界上会得到 i-ε ⟹ 取整成 i-1
         //   ⟹ 高亮柱整体下沉一档（用户实报：黄金 22 根月线「支撑柱颜色漂移到下面那根」）。
         //   生产时就把 i 带过来，绘制侧两位同一档，不存在边界取整问题。
-        val supPairs: List<Pair<Double, Int>> =
-            if (vp.supIdx.size == vp.sup.size) vp.sup.zip(vp.supIdx) else vp.sup.map { it to -1 }
-        val supShown = supPairs.filter { it.first < curPx }.take(2)
+        // ⚠⚠ 2026-11-05 「跳过第一支撑」：显示序列**只能**由 [SupSkip.shownPairs] 产出
+        //   （唯一所有者）。这里不再自己写「现价下方过滤 + 取前两条」—— 关态时它逐字等价于
+        //   改动前的「过滤现价下方、take 前两条」；开态时先丢掉现价下方第一条。
+        //   现价之上的支撑本来就不在 B 里 ⟹ 永不显示（线、数值、高亮、联动同一条规则）。
+        val supShown = SupSkip.shownPairs(vp.sup, vp.supIdx, curPx, skipFirstSup)
         val supShow = supShown.map { it.first }
         val supBins = supShown.map { it.second }.filter { it in 0 until rows }.toSet()
+        // 空态归因入参：**跳过前**的现价下方条数（同 curPx / 同 vp.sup，不重算、不排序）。
+        val supBelowCount = SupSkip.below(vp.sup, curPx).size
         vp.rv.forEachIndexed { i, _ ->
             // 第 i 档：i=0 是**最低价档**（原代码 yy = m+(rows-1-i)*rh 即 0 → 底部）。
             val yBot = if (step > 0) y(vp.lo + i * step) else m + (rows - i) * rh
@@ -876,7 +897,7 @@ class MktView @JvmOverloads constructor(
             " 高 " + MktData.mkFmt(info.h) + " 低 " + MktData.mkFmt(info.l) +
             " 收 " + MktData.mkFmt(info.c)
         onInfo?.invoke(MktInfo(ohlc, chg >= 0, legRow, vp.poc, vp.vah, vp.val_, n, supShow,
-            info.o, info.h, info.l, info.c, info.v, info.t))
+            info.o, info.h, info.l, info.c, info.v, info.t, supBelowCount))
     }
 
     // ⚠ 墓碑 · t6(2026-10-02)删除 `chartW(W, m, axisW)` 与 `profW(W, m, axisW)`。

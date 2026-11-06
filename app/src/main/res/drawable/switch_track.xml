@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 开关**轨道**（只管轨道；thumb 两态仍在 MainActivity.t211PaintSwitch 的 thumbTintList —— 同一件事只留一个主人）。
+<!-- 开关**轨道**（只管轨道；thumb 两态由 layout 侧的 android:thumbTint 给，见 @color/dbl_thumb
+     —— 同一件事只留一个主人）。
+     ⚠ 消费方（2026-11-05 现数）：page_calc.xml 的「加倍建仓」dbl_btn 与 page_mkt.xml 的
+       「跳过第一支撑」mkt_sup_skip。MainActivity.t211PaintSwitch 已于 2026-10-28 删除，
+       别再照旧注释去找那个「唯一主人」。
      2026-10-16 t49 · 方向 B §2.4-3.7 开关 + §2.3 圆角：
        几何 44×26 / 滑块 20 内缩 3 / 开态位移 16 ⟹ **几何在 layout 侧**（M10，下一轮），
        本 drawable 只落**色与描边**：

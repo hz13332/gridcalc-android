@@ -565,6 +565,7 @@
                     android:singleLine="true"
                     android:minHeight="0dp"
                     android:background="@drawable/mkt_count_box"
+                    android:elevation="0dp" android:stateListAnimator="@null"
                     android:paddingLeft="12dp"
                     android:paddingRight="12dp"
                     android:text="确认"
@@ -640,6 +641,8 @@
 
         </LinearLayout><!-- /mkt_period_row（周期 + 数量 同一行）-->
 
+        <!-- 2026-11-06 用户裁定：本开关行已移到 K 线卡下方（K 线图之后、指标/支撑之前）；
+             价格数字上方不再占位。 -->
         <!-- ⚠⚠ 墓碑 · 2026-10-28（方向-B 收口）· **「手动拆股 · 前复权」整行与拆股编辑区已删**。
              下线节点（XML 与 MktPanel 绑定一起删，不留 GONE 空壳）：
                mkt_split_head（中片）/ mkt_split_sw（开关）/ mkt_split_box（末片）/
@@ -920,6 +923,43 @@
                  图上已有的支撑标签片与现价虚线本身即自解释，再加一行图例等于把线型讲第二遍。
                  ⚠ 别照稿 `.mk-legend` 把图例行补回来 —— 这是明确裁掉的，不是漏移植。 -->
         </LinearLayout>
+
+        <!-- 2026-11-06 用户裁定：开关行移到 K 线卡下方（K 线图之后、指标/支撑之前）。
+             标签 12sp 一级墨色、不加粗；开关紧跟标签（wrap_content + marginStart 8dp）。
+             行高 = Switch 26dp；开关 44×26 与计算页 dbl_btn 同源（track @drawable/switch_track、
+             thumb @color/dbl_thumb；禁止同时写 trackTint，见 page_calc.xml:770-775）。 -->
+        <LinearLayout
+            android:id="@+id/mkt_sup_skip_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_2"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="@dimen/space_1"
+            android:paddingEnd="@dimen/space_1">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:importantForAccessibility="no"
+                android:maxLines="1"
+                android:text="跳过第一支撑"
+                android:textColor="?attr/colorInk"
+                android:textSize="@dimen/fs_note" />
+
+            <Switch
+                android:id="@+id/mkt_sup_skip"
+                android:layout_width="44dp"
+                android:layout_height="26dp"
+                android:layout_marginStart="@dimen/space_2"
+                android:contentDescription="跳过第一支撑"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:saveEnabled="false"
+                android:thumbTint="@color/dbl_thumb"
+                android:track="@drawable/switch_track" />
+        </LinearLayout>
+
         <!-- ⚠ 三行的**显隐切换一处都没动**（`mkt_tgt` 4 处 / `mkt_stept` 5 处，在 MktPanel）——
              本轮只改**卡片承载方式**（三片分片 → 一张独立整卡）与卡内留白 / 卡间距口径，
              不改任何显隐逻辑 ⟹ 改后指标卡在 0/1/2 行可见的任一状态下都是**四角 12dp 的完整整卡**。 -->
@@ -1205,6 +1245,8 @@
                      ⚠ 不采用「给容器加 clipToOutline」那条替代：它只裁掉溢出的 320px，卡内那两条**不符稿的线**还在。
                      ⚠ 两个 View 都是**无 id 的纯装饰**（全仓无 Kotlin 引用）⟹ 直接删节点，不留 GONE 空壳。 -->
 
+                <!-- 2026-11-05 R2：开关已搬到周期行下方独立一行（mkt_sup_skip_row），
+                     本标题行恢复为只有「支撑」一个节点（spec §4.4）。 -->
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -1213,18 +1255,23 @@
                     android:textColor="?attr/colorInk"
                     android:textStyle="bold"
                     android:textSize="@dimen/fs_title" />
-                <!-- ⚠ 2026-10-03 用户裁定「再大一点，且要粗体」。
-                     改前是 fs_note(11.4sp) 常规 —— 四档里最小的一档，当小节标题用明显不对。
-                     改成 fs_data(**20sp**)+ textStyle="bold"：
-                       · 字号取**现成的上一档**，没有新增第 5 档 —— V1 那一维要求
-                         全 App 收敛到 30/20/15.3/11.4 四档，另立一档就破了；
-                       · 主题已把 fontFamily 指向 @font/inter（Regular/Medium/SemiBold/Bold 四档齐全），
-                         所以 textStyle="bold" 会取到**真的 Inter Bold 字形**，不是合成加粗。
-                     ⚠ 若要「粗但没那么重」，把 textStyle 去掉、改 android:fontWeight="600"
-                       （SemiBold，同一个 family 里有）；要更重就把 fs_data 换成 fs_hero(28.6sp)。 -->
 
-                <!-- 第一支撑行 -->
+                <!-- 空态行（2026-11-05，spec §7）：只在「开关开 + 当前模式无显示值」时可见。
+                     两句文案由 MktPanel 的 SUP_EMPTY_MISS / SUP_EMPTY_SKIPPED 逐字写入；
+                     MISS = 腰斩法未命中，SKIPPED = 被开关跳过后掏空，两者不可混。
+                     ⚠ 它属于支撑块内容，不是底部状态行复活：mkt_stateline 容器仍恒 GONE。 -->
+                <TextView
+                    android:id="@+id/mkt_sup_empty"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_2"
+                    android:textColor="?attr/colorSub"
+                    android:textSize="@dimen/fs_label"
+                    android:visibility="gone" />
+
+                <!-- 第一支撑行（加 id：给「按显示条数隐藏数值行」一个唯一可判点） -->
                 <LinearLayout
+                    android:id="@+id/mkt_suprow1"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal">

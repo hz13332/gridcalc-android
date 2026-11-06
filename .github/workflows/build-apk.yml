@@ -111,4 +111,5 @@ jobs:
         with:
           tag_name: v${{ steps.ver.outputs.name }}
           name: v${{ steps.ver.outputs.name }}
+          body_path: RELEASE_NOTES.md
           files: /tmp/gc-build/app/outputs/apk/release/GridCalc-*.apk

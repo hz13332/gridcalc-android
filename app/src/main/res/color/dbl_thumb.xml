@@ -17,8 +17,9 @@
               on-accent 到 colorOnPrimary，两套主题都是白）。白钮压 t49 的轨道实底
               colorAccentFill：浅 5.87:1 / 深 4.80:1 ⟹ 双双过 AA。
        关态原为 **colorThumbOff**（浅 #333C48 / 深 #C3CBD6），本轮取消。
-     ⚠ 消费方是 android:thumbTint（page_calc.xml 的 dbl_btn）—— 仍是**唯一主人**，
-       本文件不新增 Kotlin 依赖。
+     ⚠ 消费方是 android:thumbTint（2026-11-05 现数两处：page_calc.xml 的 dbl_btn 与
+       page_mkt.xml 的「跳过第一支撑」mkt_sup_skip）—— 本文件不新增 Kotlin 依赖，
+       两屏都由 XML 的 thumbTint 引用。
      ⚠ 白钮压在关态轨道 colorTrackOff（浅 #E2E8F0）上对比度仅 ≈1.15:1 ⟹ **靠平台滑块自带的
        投影**区分边界；若实测白钮与轨道糊成一片，须给滑块加 1dp colorControlOutline 描边
        （不能靠加深轨道，那会改动 t49 的轨道配色口径）。 -->

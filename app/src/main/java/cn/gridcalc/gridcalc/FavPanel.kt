@@ -508,6 +508,12 @@ class FavPanel(
     }
     private var hidden = true
     private var distSeq = 0
+    /**
+     * 2026-11-06 按品种拨动的**独立**序号（键 = canonicalSym）。
+     * 只淘汰同一品种的旧拨动结果；不参与整表 [distSeq] 轮次，拨 A 不会作废 B 的在途刷新。
+     * 只在 UI 线程读写（行情页监听 → [onSupSkipChanged] → runOnUiThread）。
+     */
+    private val skipSeq = HashMap<String, Int>()
 
     /**
      * **正在取数的品种集合**（t35 移植「待取数」第四态用）。
@@ -2339,6 +2345,42 @@ class FavPanel(
         if (u.isEmpty()) return
         FavDist.invalidateSymbol(u)
         refreshFavDist(only = setOf(u))
+    }
+
+    /**
+     * 行情页「跳过第一支撑」开关拨动 → **只**按该品种的新模式重算它这一行的距支撑/距离比
+     * （2026-11-06 用户裁定按品种独立）。
+     *
+     * ⚠ **零网络**：只走 [FavDist.recomputeFresh]（它只读 `MktData.readOnly` 已经落地的
+     *   那一批，绝不调 `MktData.acquire(refresh = true)`）。这也是 spec §9.3 的唯一允许路径。
+     * ⚠ 两种模式各自一套缓存键（开态追加 `|skip1`，见 [FavDist.key]）：本轮只刷新当前模式；
+     *   切回另一种模式时旧键仍在，直接命中、不必再算。
+     * ⚠ **只算一个品种**：不再遍历全表，不更新其它行的值/缓存时间戳；其它行只在
+     *   [repaint] 时重绘，数据不变。
+     * ⚠ **不碰全局 [distSeq]**：该计数器属于整表刷新轮，拨 A 不应让 B 的在途刷新作废；
+     *   用独立的 [skipSeq] 只淘汰同一品种的旧拨动结果（连拨只认最后一次）。
+     */
+    fun onSupSkipChanged(sym: String) {
+        val s = MktData.canonicalSym(sym)
+        if (s.isEmpty()) return
+        if (FavStore.get(act).none { MktData.canonicalSym(it.s) == s }) return
+        val seq = (skipSeq[s] ?: 0) + 1
+        skipSeq[s] = seq
+        val skip = SupSkip.current(s)
+        val (tf, n) = mkt.distWin(s)
+        android.util.Log.i("SupSkip", "recalc $s skip=$skip")
+        Thread {
+            val r = try {
+                FavDist.recomputeFresh(s, tf, n, skip)
+            } catch (_: Exception) {
+                null
+            }
+            act.runOnUiThread {
+                if (skipSeq[s] != seq) return@runOnUiThread
+                updateDist(s, FavDist.display(s, tf, n, r, skip))
+                repaint()
+            }
+        }.start()
     }
 
     // 离开自选页(稿else clearTimeout(FAVRetry)):停表清计时器,在途旧结果作废

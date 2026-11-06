@@ -17,6 +17,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.Switch
 import android.widget.TextView
 import java.util.Locale
 
@@ -73,6 +74,20 @@ import java.util.Locale
 // ⚠⚠ **行情页自己的窗口三件套一字未动**（2026-10-03 三次裁定的净结果）：
 //   ① 控件显示 applyWinDefaults()/paintTf()；② 点「确认」落盘 saveWin()；
 //   ③ 离开行情页 onLeave() 还原。本次只删上面那批**全局**机制，三件套逐字保留。
+
+/**
+ * 行情页支撑块的两个空态文案（**唯一定义处**，spec §7.1 逐字）。
+ *
+ * ⚠ [SUP_EMPTY_MISS] 必须与改动前 `mkStatus` 那句**逐字相同**（标点/空格/全半角都不许动）：
+ *   它说的是「数据已到，但腰斩法在该周期算不出支撑位」。view 上的可见宿主是
+ *   `mkt_sup_empty`（开态空屏才出现）；底部 `mkt_stateline` 仍只写字符串、容器恒 GONE。
+ * ⚠ [SUP_EMPTY_SKIPPED] 只在「开 && |B| == 1」时使用（见 [SupSkip.emptyState]）：
+ *   它描述的是「显示值被自己跳过后掏空」，与「腰斩法未命中」是两件不同的事，不许合并。
+ */
+private const val SUP_EMPTY_MISS =
+    "—无支撑 · 数据已到，但该周期算不出支撑位（腰斩法未命中）"
+private const val SUP_EMPTY_SKIPPED =
+    "—无支撑 · 已跳过第一支撑，现价下方再无第二条支撑"
 
 // ---------- 行情 VPVR · 面板接线 ----------
 // 照搬设计稿 mkLoad/renderMK 的文字侧:品种+K数+周/月/季分段+查看,
@@ -131,6 +146,26 @@ class MktPanel(private val act: MainActivity, page: View) {
     private val supRow2: LinearLayout = page.findViewById(R.id.mkt_suprow2)
     private val sup1: TextView = page.findViewById(R.id.mkt_sup1)
     private val sup2: TextView = page.findViewById(R.id.mkt_sup2)
+    // 2026-11-05「跳过第一支撑」（用户 D1/D3；R2 起开关在周期行下方独立一行）：
+    //   · mkt_sup_skip —— 周期行下方 mkt_sup_skip_row 里的两态开关（屏上唯一真源，默认关）；
+    //   · mkt_sup_empty —— 块内空态行（只在本模式有解释且无显示值时可见，spec §7）；
+    //   · mkt_suprow1 —— 第一支撑行（给「数值行随显示条数隐藏」一个唯一可判点）。
+    private val supSkipSw: Switch = page.findViewById(R.id.mkt_sup_skip)
+    /**
+     * 程序化同步开关时的守卫（2026-11-06 按品种）：
+     * [syncSkipForSymbol] 写 `isChecked` 期间置 true ⟹ 监听器第一行直接 return，
+     * **不写盘、不播动画、不 refreshSupBlock、不回调自选**。只在 UI 线程读写。
+     */
+    private var syncingSkip = false
+    private val supEmpty: TextView = page.findViewById(R.id.mkt_sup_empty)
+    private val supRow1: LinearLayout = page.findViewById(R.id.mkt_suprow1)
+    /**
+     * 最近一次渲染的**显示序列**（`info.supShow`，≤2 条）。
+     * 用途只有一个：「无数据/重绘未到」时拨动开关也能立即按新公式刷块可见性（spec §10）。
+     */
+    private var lastShownSup: List<Double> = emptyList()
+    /** 最近一次的空态归因（`NONE/MISS/SKIPPED`），与 [lastShownSup] 同刻写入。 */
+    private var lastEmptyReason: SupSkip.Empty = SupSkip.Empty.NONE
     // t102 第3步:源状态行三件套
     private val srcRow: LinearLayout = page.findViewById(R.id.mkt_srcrow)
     private val srcDot: TextView = page.findViewById(R.id.mkt_srcdot)
@@ -232,6 +267,15 @@ class MktPanel(private val act: MainActivity, page: View) {
      * ⚠ 只在 `renderAgg` 成功路径里、`LastChart.put` **之后**触发；不新增任何网络请求。
      */
     var onChartReady: ((String) -> Unit)? = null
+
+    /**
+     * 「跳过第一支撑」开关拨动后通知自选页按**该品种的新模式**重算距离列（2026-11-06 按品种）。
+     * [String] = 发生拨动的规范化品种（`MktData.canonicalSym`）。由 `MainActivity` 接到
+     * `FavPanel.onSupSkipChanged(sym)`（只重算这一行，零网络）。
+     * ⚠ 行情页侧这里**不取数**：只 `chart.invalidate()` 让 onDraw→onInfo 重算线与联动；
+     *   自选页侧同样零网络（只走 `MktData.readOnly` 的 recomputeFresh，见 spec §9.3）。
+     */
+    var onSupSkipChanged: ((String) -> Unit)? = null
 
     // 稿§4 根数范围 KMIN=15/KMAX=100,越界clamp
     private val KMIN = 15
@@ -1084,8 +1128,13 @@ fun setSym(s: String) {
         chart.onInfo = { info ->
             val upC = act.attrColor("colorTeal")
             val dnC = act.attrColor("colorRed")
+            // 2026-11-05「跳过第一支撑」空态归因：**只在这里算一次**（spec §7.2）。
+            //   SKIPPED 仅当「开 && |B| == 1」；|B| == 0 一律 MISS（腰斩法未命中，不是跳过的锅）。
+            //   |B| 由 MktView 与 supShow 同源算出后随 MktInfo 传来，不在这里拿 supShow 反推。
+            val reason = SupSkip.emptyState(
+                info.supShow.size, info.supBelowCount, chart.skipFirstSup)
             // t106 ④ 涨跌额 / ⑥ 交易所·时点(原 t106PaintOhlc,OHLC+Vol 删除后改名)
-            t106PaintMeta(info)
+            t106PaintMeta(info, reason)
         t108PaintTitle(info)
             // 稿 renderMK(764):supShow(现价之下支撑)→linkCalc 软联动(计算页最低价/目标爆仓价上限)
             val sup = info.supShow
@@ -1136,7 +1185,11 @@ fun setSym(s: String) {
             // tone=warn ⟹ 稿 L288 走 var(--ac) 紫 ⟹ mkStatus 传 err=false。
             // mkt_status 显示这条时, t279 的 stateline 会自动收起(同一时刻不出现
             // 两套真相), 稿 L582 的 StateLine 在非 ok 态也不该显示「N 根已更新」。
-            if (sup.isEmpty()) mkStatus("—无支撑 · 数据已到，但该周期算不出支撑位（腰斩法未命中）", false)
+            // ⚠ 2026-11-05：按 reason 选常量（spec §7.2 单一判据）——「开 && |B|==1」说
+            //   SKIPPED，其余仍说 MISS。两串文案逐字见文件顶常量；此处只写**不可见**的
+            //   stateline（容器恒 GONE，用户 2026-10-03 裁定继续有效），可见的那句在支撑块内。
+            if (sup.isEmpty()) mkStatus(
+                if (reason == SupSkip.Empty.SKIPPED) SUP_EMPTY_SKIPPED else SUP_EMPTY_MISS, false)
             t102PaintSourceRow(info.count)
             t103PaintStepT(MktData.canonicalSym(symInp.text?.toString() ?: ""))
             // 稿:成功态不显示"支撑xxx"状态文字(mktstatus默认display:none)
@@ -1146,6 +1199,55 @@ fun setSym(s: String) {
             //   t321 加 #77 的时候踩了这个: 两个 view 语义重叠, 收错了那一个。
             status.visibility = View.GONE
         }
+
+        // ══════════════ 2026-11-05「跳过第一支撑」开关（spec §5/§10；R2 起在周期行下方）══════════════
+        // 2026-11-06 用户裁定「按品种独立」：持久化真源 = SP `mkt_skip_sup1_<canonicalSym>`；
+        // 屏上 `mkt_sup_skip.isChecked` 只是该品种的当前值。顺序固定：
+        //   ① 先用 lastSymPersisted() 同步初值（监听器尚未挂，且 syncSkipForSymbol 有守卫）；
+        //   ② 挂监听；③ 首帧门 prepareSwitchTrack；④ init 末尾刷一次块可见性。
+        // ⚠ 拨动**不取数**：只写当前品种 + 更新绘制层入参 + invalidate；
+        //   自选页由 onSupSkipChanged(sym) 回调按该品种零网络重算（FavPanel.onSupSkipChanged）。
+        syncSkipForSymbol(lastSymPersisted())
+        supSkipSw.setOnCheckedChangeListener { _, checked ->
+            if (syncingSkip) return@setOnCheckedChangeListener
+            val sym = MktData.canonicalSym(lastSym)
+            if (sym.isEmpty()) {
+                // 还没载入品种（屏上无主）：内置回 false，不落盘、不回调、不动画。
+                syncingSkip = true
+                try { supSkipSw.isChecked = false } finally { syncingSkip = false }
+                return@setOnCheckedChangeListener
+            }
+            SupSkip.set(act, sym, checked)                 // 只写该品种的键
+            act.animateSwitchTrack(supSkipSw, checked)     // R2：轨道颜色过渡（180ms/pgEaseOut，单一实现）
+            chart.skipFirstSup = checked
+            // 不依赖重绘：先按最近一次渲染结果把块/空态/可见性刷到位（含数据未到时的首帧口径）。
+            refreshSupBlock()
+            // 有数据时：下一帧 onDraw 用新模式重算 supShow，经 onInfo 刷新线与支撑块与 linkCalc。
+            chart.invalidate()
+            onSupSkipChanged?.invoke(sym)                  // 带品种：自选只重算这一行
+        }
+        // R2 首帧门：冷启动/恢复态不播轨道过渡（否则恢复的开态会演一遍「灰→蓝」）。
+        supSkipSw.post { act.prepareSwitchTrack(supSkipSw) }
+        refreshSupBlock()
+    }
+
+    /**
+     * 2026-11-06 按品种：把开关与绘制入参同步到 [sym] 的存值。
+     *
+     * 调用点只有两处：init（`lastSymPersisted()`）与每次 `mkLoad`（`lastSym = su` 之后）。
+     * 副作用边界：只写 `supSkipSw.isChecked`（守卫内）与 `chart.skipFirstSup`；
+     * **不写盘、不播轨道动画、不 refreshSupBlock、不 invalidate、不回调自选**。
+     * `setSym` / `clearForNewSymbol` **不**调本函数（此时 `lastSym` 还是旧值）。
+     */
+    private fun syncSkipForSymbol(sym: String) {
+        val on = SupSkip.current(sym)
+        syncingSkip = true
+        try {
+            supSkipSw.isChecked = on
+        } finally {
+            syncingSkip = false
+        }
+        chart.skipFirstSup = on
     }
 
     // ══════════════ 手动拆股 · 前复权（UI）· 2026-10-28 已整块删除 ══════════════
@@ -1460,7 +1562,7 @@ private fun clearForNewSymbol() {
                 val ck = MktData.liveClock(q.tradeTs)
                 return vendor + (if (ck.isEmpty()) "" else " · " + ck)
             }
-            val d = q?.tradeDay?.takeIf { it.isNotEmpty() } ?: t2DataDate()
+            val d = q?.tradeDay?.takeIf { it.isNotEmpty() } ?: t2LastDailyDate().takeIf { it.isNotEmpty() } ?: t2DataDate()
             return vendor + (if (d.isEmpty()) "" else " · " + d + " 收盘")
         }
         return t2AgeLabel(vendor, t118Ago(legsAt))
@@ -1592,7 +1694,16 @@ private fun clearForNewSymbol() {
             tgtV.text = ""
             sup1.text = ""
             sup2.text = ""
-            supBlock.visibility = View.GONE
+            // 2026-11-05「跳过第一支撑」：换品种清屏按 spec §4.6 的同一公式刷可见性 ——
+            //   本函数只清支撑块内容；开关在周期行下方独立行，不随清屏隐藏/移动。
+            //   同时清掉最近一次渲染留底，避免把上一品种的数值/空态带进新品种。
+            lastShownSup = emptyList()
+            lastEmptyReason = SupSkip.Empty.NONE
+            supRow1.visibility = View.GONE
+            supRow2.visibility = View.GONE
+            supEmpty.visibility = View.GONE
+            supEmpty.text = ""
+            refreshSupBlock()
             chart.clear()
             // ⚠ 2026-10-28：图上已经清空 ⟹ 卡头读数必须一起回 0（否则新品种还没取到数时，
             //   卡头挂着上一个品种的「N 根」）。OHLC 表体随整卡删除，不再有「回 5 行 —」这一步。
@@ -1606,6 +1717,24 @@ private fun clearForNewSymbol() {
             //     当时的语境是换品种清屏，崩了比留着旧数据更糟）。
             android.util.Log.w("MktUI", "clearQuoteBlock 失败（屏上可能有残留）", e)
         }
+    }
+
+    /**
+     * 2026-11-06：源名兜底日期用「历史批次最新日线」的交易日（`MktData.LastDaily.t`）。
+     *
+     * 背景：收盘后 `/info` 可能滞后一天（NVDA 历史 11/05、/info 11/04），旧报价被拒后
+     * 源名曾退回 `t2DataDate()` —— 它按**K 线桶**还原，月线桶会推到当月末（如 11/30），
+     * 与屏上真实批次 11/05 不符。这里直接用 LastDaily 的日线交易日。
+     * ⚠ `LastDaily.t` 是 UTC 0 点（`parseNasdaqDate` 口径），**必须按 UTC 格式化**；
+     *   若按美东会退一天（11/05 00:00Z → 11/04 20:00 ET）。
+     * ⚠ 放在 `clearQuoteBlock` 之后（而不是 t2DataDate 旁）是**有意的**：本批新增若插在
+     *   前面，会把 41_ 台账里 `t110OpenDock` 的旧行号引用推成注释，制造一条假门禁红。
+     */
+    private fun t2LastDailyDate(): String {
+        val d = MktData.lastDailyOf(curSym()) ?: return ""
+        val f = java.text.SimpleDateFormat("MM/dd", Locale.US)
+        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return f.format(java.util.Date(d.t))
     }
 
     /**
@@ -2108,6 +2237,9 @@ private fun clearForNewSymbol() {
         t2SrcReset()
         lastTf = tf
         lastSym = su
+        // 2026-11-06 按品种：首次载入/换品种/同品种刷新都在这里把开关与 chart.skipFirstSup
+        // 同步到该品种的存值。必须在 clearForNewSymbol / 取数 / 绘制之前；函数内不写盘/不回调。
+        syncSkipForSymbol(su)
         // ⚠ 2026-10-03 顶栏显示品种名：**换品种时清掉上一品种的名字**，
         //   否则从「美光」切到 BTC 后标题还挂着「美光」。
         //   清空后本次 mkLoad 里标题**不会**再被改写（2026-11-04 起本页已无标题节点，见 [setDispName]）。
@@ -2338,7 +2470,13 @@ private fun clearForNewSymbol() {
         //   （价与涨跌不同刻）。保留旧快照时，价/涨跌/源名**三处仍来自同一份**，
         //   源名还带着那份报价的成交时刻（`12:57 PM ET`）—— 用户读得出它是什么时候的。
         //   ⚠ 换品种时 `clearForNewSymbol` 会把它清掉（那是另一个品种的价，绝不能留）。
-        MktData.liveQuoteOf(loadSym)?.let { t2Snap = it }
+        // ⚠⚠ 2026-11-06 用户实报「标签/价格更新但 K 线不更新、重进退回」：
+        //   收盘后 `/info` 可能滞后一天（实测 NVDA 历史 11/05、/info 11/04），旧报价会让
+        //   价格/涨跌/源名与图/支撑（历史批次）不同天。这里只接受**不早于 LastDaily** 的报价；
+        //   旧快照也不能压过新批次（否则重绘后仍拿旧价）。
+        val batchDaily = MktData.lastDailyOf(loadSym)
+        MktData.liveQuoteForBatch(loadSym, MktData.liveQuoteOf(loadSym))?.let { t2Snap = it }
+        t2Snap = t2Snap?.takeIf { !it.olderThanBatch(batchDaily?.t ?: 0L) }
 
         // ⚠ 2026-10-07 自选复用：把刚画完的K线发布给FavDist（同批同口径，免得自选再打一次API还算出另一个支撑）。
         try { MktData.LastChart.put(loadSym, loadTf, show) } catch (_: Exception) {}
@@ -2368,11 +2506,20 @@ private fun clearForNewSymbol() {
         //   而这里随后只按"快照是不是 realtime"重写价格 —— 一旦快照过期，
         //   就出现"价是实时价 + 涨跌是 historical 首尾差"的同屏不同源。
         //   ⟹ 现在：源名由 `onInfo` 那次画（同一份快照），**价与涨跌在这里一起收口**。
+        // ⚠⚠ 2026-11-06：被拒/无报价时**不能**退回「historical 月线 开→收」（那是月涨跌）；
+        //   必须用 LastDaily（历史批次最新日线）的 close/prevClose —— 与 K 线、支撑同一天。
         val live = t2Snap?.takeIf { it.dayOk }
-        price.text = MktData.mkFmt(live?.price ?: show.lastOrNull()?.c)
         if (live != null) {
+            price.text = MktData.mkFmt(live.price)
             chg.text = "%+.2f (%+.2f%%)".format(live.netChg, live.pct)
             chg.setTextColor(act.attrColor(if (live.netChg >= 0) "colorTeal" else "colorRed"))
+        } else if (batchDaily != null && batchDaily.close > 0.0 && batchDaily.prevClose > 0.0) {
+            val d = batchDaily.close - batchDaily.prevClose
+            price.text = MktData.mkFmt(batchDaily.close)
+            chg.text = "%+.2f (%+.2f%%)".format(d, d / batchDaily.prevClose * 100.0)
+            chg.setTextColor(act.attrColor(if (d >= 0) "colorTeal" else "colorRed"))
+        } else {
+            price.text = MktData.mkFmt(show.lastOrNull()?.c)
         }
         paintFx()
         // D4:onInfo(linkCalc/linkPhigh)已经跑完,此刻再回填=保存值最终赢
@@ -2398,7 +2545,47 @@ private fun clearForNewSymbol() {
     // ⚠️ 2026-10-02:函数原名 t106PaintOhlc,OHLC+Vol 整行删除后已名不副实,改名 t106PaintMeta。
     //   info.o 仍要读(涨跌额要用),info.h/l/c/vol 在本屏已无显示用途;
     //   **字段本身全部保留** —— K 线图取数走 MktView/MktData,不经过本函数。
-    private fun t106PaintMeta(info: MktInfo) {
+    /**
+     * 支撑块 / 数值行 / 空态行的**唯一刷新点**（spec §4.6、§7）。
+     *
+     * 输入只有两处真源：屏上开关 `chart.skipFirstSup` 与最近一次渲染的 [lastShownSup]
+     * / [lastEmptyReason]。因此它既可被 `onInfo` 调用（数据路径），也可被开关监听器与
+     * `clearQuoteBlock` 调用（无重绘路径）—— 三条路径共用同一公式，不会各写一份。
+     *
+     * 规则（R2 改判，spec §4.6）：
+     *  - 块可见 ⟺ `supShow` 非空 **∨** 有解释（开关开且 `reason != NONE`）：关态空屏仍 GONE；
+     *    开关已搬到周期行下方的独立行，不再需要「保留关闭入口」这条理由。
+     *  - 数值行只按**显示条数**出现：有 1 条只显示第一行；第 2 行 `supShow.size >= 2` 才出现。
+     *  - 空态行只在「有解释」时出现；数据未到（NONE）不写任何文案。
+     *  - 底部 `mkt_stateline` 不在这里改：它仍只由 `mkStatus` 写字符串，容器恒 GONE。
+     */
+    private fun refreshSupBlock() {
+        val on = chart.skipFirstSup
+        val show = lastShownSup
+        val explained = on && lastEmptyReason != SupSkip.Empty.NONE
+        supBlock.visibility = if (show.isNotEmpty() || explained) View.VISIBLE else View.GONE
+        supRow1.visibility = if (show.isNotEmpty()) View.VISIBLE else View.GONE
+        supRow2.visibility = if (show.size >= 2) View.VISIBLE else View.GONE
+        if (show.isNotEmpty()) {
+            sup1.text = MktData.mkFmt(show[0])
+            sup2.text = if (show.size >= 2) MktData.mkFmt(show[1]) else ""
+            supEmpty.visibility = View.GONE
+            supEmpty.text = ""
+        } else {
+            sup1.text = ""
+            sup2.text = ""
+            if (explained) {
+                supEmpty.visibility = View.VISIBLE
+                supEmpty.text = if (lastEmptyReason == SupSkip.Empty.SKIPPED) SUP_EMPTY_SKIPPED
+                else SUP_EMPTY_MISS
+            } else {
+                supEmpty.visibility = View.GONE
+                supEmpty.text = ""
+            }
+        }
+    }
+
+    private fun t106PaintMeta(info: MktInfo, reason: SupSkip.Empty) {
         val ink = act.attrColor("colorInk")
         // ⚠ r8 B-1 / B-11（2026-10-19）· 本函数由 `MktView.onDraw` 里的 `onInfo` 调用（**绘制途中**）
         //   ⟹ 这里只能做**文本/可见性**这类轻改动，**不许**改视图树（OHLC 表体的下一帧装配已随卡片删除）。
@@ -2414,14 +2601,22 @@ private fun clearForNewSymbol() {
         //   ⚠⚠ 2026-10-15 t6（评审 F2）：报价**只读本轮快照**（`t2Snap`，`renderAgg` 开头读一次），
         //     不再在这里另读一次 `liveQuoteOf` —— 与 `price` / 源名 共用同一份，天然同源。
         val live = t2Snap?.takeIf { it.dayOk }
+        // 2026-11-06：被拒报价时按 LastDaily 的「最新日线 close − 前一日 close」写日涨跌。
+        val daily = MktData.lastDailyOf(curSym())
         val col = when {
             live != null -> if (live.netChg >= 0) act.attrColor("colorTeal") else act.attrColor("colorRed")
+            daily != null && daily.prevClose > 0.0 ->
+                if (daily.close >= daily.prevClose) act.attrColor("colorTeal") else act.attrColor("colorRed")
             info.chgUp -> act.attrColor("colorTeal")
             else -> act.attrColor("colorRed")
         }
         // ④ 涨跌额:现价下独立一行
         if (live != null) {
             chg.text = "%+.2f (%+.2f%%)".format(live.netChg, live.pct)
+            chg.setTextColor(col)
+        } else if (daily != null && daily.close > 0.0 && daily.prevClose > 0.0) {
+            val d = daily.close - daily.prevClose
+            chg.text = "%+.2f (%+.2f%%)".format(d, d / daily.prevClose * 100.0)
             chg.setTextColor(col)
         } else if (info.o > 0) {
             chg.text = "%+.2f (%+.2f%%)".format(info.c - info.o, (info.c - info.o) / info.o * 100.0)
@@ -2433,22 +2628,16 @@ private fun clearForNewSymbol() {
         // 2026-10-03 图表下方的支撑价位块。
         //   supShow[0] = 第一支撑(MktData 从高价往低价扫,见 MktView.kt:338-342),
         //   与图上标签片同名同数 —— MktView.kt:390 的 names = ["第一支撑","第二支撑"]。
-        //   本屏无支撑时整块必须 GONE:留空容器就是一截空白,正是这轮要清掉的东西。
+        //   有值 → 块 VISIBLE；无值但有解释（开态 MISS/SKIPPED）→ 也 VISIBLE，只显示空态行。
+        //   关态无支撑 → 整块 GONE（留空容器就是一截空白）；开关已在周期行下方独立行，不随块隐藏。
         //   只有一条支撑时第二行也 GONE,不摆空位。
-        val sup = info.supShow
-        when {
-            sup.isEmpty() -> supBlock.visibility = android.view.View.GONE
-            else -> {
-                supBlock.visibility = android.view.View.VISIBLE
-                sup1.text = MktData.mkFmt(sup[0])
-                if (sup.size >= 2) {
-                    supRow2.visibility = android.view.View.VISIBLE
-                    sup2.text = MktData.mkFmt(sup[1])
-                } else {
-                    supRow2.visibility = android.view.View.GONE
-                }
-            }
-        }
+        // ⚠ 2026-11-05「跳过第一支撑」：supShow 已经是**跳过规则作用后**的屏上序列
+        //   （唯所有者 SupSkip.shownPairs，见 MktView.onDraw），这里**只消费、不重算**。
+        //   可见性公式改由 refreshSupBlock() 统一给（spec §4.6）：
+        //     VISIBLE ⟺ supShow 非空 ∨ (开关开 ∧ reason≠NONE)。
+        lastShownSup = info.supShow
+        lastEmptyReason = reason
+        refreshSupBlock()
         // ⑤ Vol 已于 2026-10-02 随整行删除(见 page_mkt.xml 墓碑)。
         //   既然整行不要了,那个缺字段场景不再有显示面,info.vol 字段本身保留即可。
         // ⑥ 交易所 · 收盘时点
@@ -2734,6 +2923,10 @@ private fun clearForNewSymbol() {
                 //   （MRVL -16.58%，同日真实日涨跌 -7.08%）。见 MktData.LiveQuote.dayOk。
 
                 if (!q.dayOk) return@runOnUiThread
+                // 2026-11-06：缓存命中路径同样只接受「不早于历史批次」的报价；
+                //   旧报价（收盘后 /info 滞后一天）一律不落地，屏上维持 LastDaily 的收盘/日期。
+                val batchT = MktData.lastDailyOf(loadSym)?.t ?: 0L
+                if (q.olderThanBatch(batchT)) return@runOnUiThread
                 // ⚠ 这一轮渲染的报价快照也一起更新：现价/涨跌/源名三处必须仍是**同一份**
                 //   （否则源名走新报价、涨跌走旧快照，又回到同屏不同源）
                 t2Snap = q
@@ -2758,9 +2951,8 @@ private fun clearForNewSymbol() {
         if (!forceRefresh) MktData.MktCache.get(ck)?.let { vs ->
             val win = MktData.pickStockWinner(vs)
             // 缓存命中也要把「这批数据来自哪个源」记进账本，否则源名行只能显示「未取到」。
-            MktData.MktCache.atOf(ck).let { cacheAt ->
-                MktData.publishCachedLegs(loadKey, vs, if (cacheAt > 0L) cacheAt else -1L)
-            }
+            val cacheAt = MktData.MktCache.atOf(ck)
+            MktData.publishCachedLegs(loadKey, vs, if (cacheAt > 0L) cacheAt else -1L)
             renderStock(win, mkt, loadSeq, null, loadSym, loadTf, loadKey)
             // ⚠ 2026-10-15 t2：缓存命中**不发取数请求**，但实时价照样要刷 ——
             //   否则 3–5 分钟那个窗口里屏上会拿旧价配「收盘价」（见 MktData.refreshLiveQuote）。
@@ -2779,6 +2971,18 @@ private fun clearForNewSymbol() {
             //   ⛔ 不要"顺手"把它改成每轮都重刷：那会把 28 品种的自选页口径拉回每轮多打一次，
             //     且与 t7 的 R2 裁定相反。
             t2RefreshLive(loadKey, loadSeq, MktData.aggregate(listOf(win), loadKey).ks.size, loadSym)
+            // ⚠⚠ 2026-11-06 用户质疑「不该靠绕过 5 分钟缓存让 K 线更新」——对：缓存命中先照常
+            //   渲染（上面这套），**只有**在「已有比这份缓存更新的日线批次」时才补一次后台刷新：
+            //   `LastDaily.at > cacheAt` 说明另一个周期/自选刷新刚拿到新日线，而本键缓存还旧
+            //   （例：先刷了 D 周期，M 缓存还是 4 分钟前那批）。否则缓存已新 ⟹ **零 K 线请求**，
+            //   手动进入也一样（MainActivity 仍是 mkLoad()，不再无条件 mkLoadQuiet）。
+            //   `cacheOlderThanDaily` 是纯函数（单测覆盖）；刷新只一次，成功后会写新 MktCache。
+            val dailyAt = MktData.lastDailyOf(loadKey)?.at ?: 0L
+            if (MktData.cacheOlderThanDaily(dailyAt, cacheAt)) {
+                android.util.Log.i("MktFeed",
+                    "缓存落后于日线批次，后台刷新一次: $loadKey tf=$loadTf cacheAt=$cacheAt dailyAt=$dailyAt")
+                loadStockParallel(s, fetchN, mkt, seq, forceRefresh = true)
+            }
             return
         }
         // 稿源状态行:有留底时:没有新鲜的、但上次抓过(关掉App也在)→

@@ -1,6 +1,7 @@
 # Gradle / Android 构建产物
 build/
 .gradle/
+.gc-build-cache/
 local.properties
 *.apk
 *.aab

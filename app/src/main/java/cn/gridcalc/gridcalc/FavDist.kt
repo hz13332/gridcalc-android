@@ -64,8 +64,16 @@ object FavDist {
     }
 
     // 字符串键(照稿favKey().key):对象作键会永远miss,此处自查为字符串拼接
-    fun key(s: String, tf: String, n: Int): String =
-        MktData.symType(s) + "|" + MktData.canonicalSym(s) + "|" + tf + "|" + n
+    // ⚠ 2026-11-05「跳过第一支撑」：键**只在开态**追加 SupSkip.KEY_SUFFIX（"|skip1"）。
+    //   关态逐字等于改动前 `type|SYM|tf|n`（MktDataAliasTest.kt:41 钉着，不许变）；
+    //   开态 = `type|SYM|tf|n|skip1`。两种模式的缓存/落盘条目**并存**：来回拨动各自命中，
+    //   切换后的「重算」靠新键 miss 自然触发，不需要也不允许额外的网络请求。
+    //   `canonicalKey` 不改：`p.drop(2).joinToString("|")` 会原样保留第 5 段。
+    fun key(
+        s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)
+    ): String =
+        MktData.symType(s) + "|" + MktData.canonicalSym(s) + "|" + tf + "|" + n +
+            SupSkip.keySuffix(skip)
 
     /** Canonicalize persisted/cache keys while preserving legacy type/tf/n segments. */
     internal fun canonicalKey(raw: String): String {
@@ -76,8 +84,8 @@ object FavDist {
     }
 
     @Synchronized
-    fun cached(s: String, tf: String, n: Int): DistR? {
-        val h = cache[key(s, tf, n)] ?: return null
+    fun cached(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): DistR? {
+        val h = cache[key(s, tf, n, skip)] ?: return null
         val ttl = if (h.second.ok || h.second.soft) TTL_OK else TTL_FAIL
         if (System.currentTimeMillis() - h.first >= ttl) return null
         return h.second
@@ -141,9 +149,9 @@ object FavDist {
     }
 
     // 跨进程持久化旧值(无/坏则null):杀进程重进、断网时兜底展示上次成功值
-    fun lastOk(s: String, tf: String, n: Int): DistR? {
+    fun lastOk(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): DistR? {
         ensureLoaded()
-        val v = synchronized(store) { store[key(s, tf, n)] } ?: return null
+        val v = synchronized(store) { store[key(s, tf, n, skip)] } ?: return null
         if (v.optString("st") != "ok") return null
         val pct = v.optDouble("pct", Double.NaN)
         if (pct.isNaN()) return null
@@ -155,9 +163,11 @@ object FavDist {
 
     // 展示优先级唯一所有者:新值ok/soft(数据已到,含—无支撑)恒优先;
     // 硬失败(无源/超时/null)时有持久化旧值→沿用旧值,从未成功过才回落失败文案
-    fun display(s: String, tf: String, n: Int, fresh: DistR?): DistR? {
+    fun display(
+        s: String, tf: String, n: Int, fresh: DistR?, skip: Boolean = SupSkip.current(s)
+    ): DistR? {
         if (fresh != null && (fresh.ok || fresh.soft)) return fresh
-        lastOk(s, tf, n)?.let { return it }
+        lastOk(s, tf, n, skip)?.let { return it }
         return fresh
     }
 
@@ -166,7 +176,8 @@ object FavDist {
      * 与 [display] 逐字同源，只是把「新鲜缓存」这一参也包进来 —— 调用方不必自己拼
      * `display(s, tf, n, cached(s, tf, n))`，少一处能写歪的地方。
      */
-    fun shown(s: String, tf: String, n: Int): DistR? = display(s, tf, n, cached(s, tf, n))
+    fun shown(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): DistR? =
+        display(s, tf, n, cached(s, tf, n, skip), skip)
 
     /**
      * ⚠⚠ 2026-10-10 **当前零调用点，但按裁定「保留函数、不删」**（本次只改注释，函数体一字未动）。
@@ -203,8 +214,8 @@ object FavDist {
      *   （两条都不再要了，见 FavPanel.kt:1635-1639），唯一调用点也随之删除
      *   ⟹ 现在没有任何东西在读这个判据，「唯一判据」这个自称不再成立。
      */
-    fun hasValue(s: String, tf: String, n: Int): Boolean {
-        val d = shown(s, tf, n) ?: return false
+    fun hasValue(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): Boolean {
+        val d = shown(s, tf, n, skip) ?: return false
         return d.ok || d.soft
     }
 
@@ -279,18 +290,27 @@ object FavDist {
     }
 
     // 同步从共享数据引擎读取并缓存派生结果（调用方放后台线程）；同 key 的重复计算复用在途结果。
-    fun compute(s: String, tf: String, n: Int): DistR = compute(s, tf, n, false)
+    // ⚠ 2026-11-05「跳过第一支撑」：`skip` 默认取**当前模式**，FavPanel 的既有调用点因此
+    //   自动跟随开关（无需改 FavPanel 的取数路径）；同一次 compute 内只在入口快照一次，
+    //   之后 key/cached/lastOk/derive/save 全用这个快照，避免拨动与在途计算交叉时写错模式键。
+    fun compute(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): DistR =
+        compute(s, tf, n, false, skip)
 
     /**
      * 绕过本地 5 分钟派生缓存，按共享数据引擎当前批次重新计算距离。
      * ⚠ 本函数**不发网络请求**；唯一取数口是 [MktData.acquire]。
      * 调用方必须先确认 acquire(refresh=true) 返回了新批次；失败时不能用旧留底重算并刷新时间戳。
      */
-    fun recomputeFresh(s: String, tf: String, n: Int): DistR = compute(s, tf, n, true)
+    fun recomputeFresh(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): DistR =
+        compute(s, tf, n, true, skip)
 
-    private fun compute(s: String, tf: String, n: Int, forceRecompute: Boolean): DistR {
-        if (!forceRecompute) cached(s, tf, n)?.let { return it }
-        val k = key(s, tf, n)
+    private fun compute(
+        s: String, tf: String, n: Int, forceRecompute: Boolean, skip: Boolean
+    ): DistR {
+        // 模式快照：本次计算的键/缓存/派生/落盘全程只用这一个值（入口之后不再读全局）。
+        val mode = skip
+        if (!forceRecompute) cached(s, tf, n, mode)?.let { return it }
+        val k = key(s, tf, n, mode)
         // 强制重算用独立在途键，避免与普通的 5 分钟缓存命中路径串用结果。
         val ik = if (forceRecompute) "$k#recompute" else k
         val mine = java.util.concurrent.CompletableFuture<DistR>()
@@ -302,11 +322,11 @@ object FavDist {
                 prev.get(inflightWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             } catch (_: Exception) {
                 // 首算者异常/超时：能读缓存就回落缓存，否则给失败文案，绝不无限期挂住
-                cached(s, tf, n) ?: DistR(false, why = "—超时")
+                cached(s, tf, n, mode) ?: DistR(false, why = "—超时")
             }
         }
         try {
-            val r = deriveFromAvailable(s, tf, n, k, forceRecompute) // 只读共享数据并派生，无网络请求
+            val r = deriveFromAvailable(s, tf, n, k, forceRecompute, mode) // 只读共享数据并派生，无网络请求
             mine.complete(r)
             return r
         } catch (e: Throwable) {
@@ -320,9 +340,10 @@ object FavDist {
     // 只从共享数据引擎读当前批次并派生距离；所有网络取数都由 MktData.acquire 负责。
 
     private fun deriveFromAvailable(
-        s: String, tf: String, n: Int, k: String, forceRecompute: Boolean = false
+        s: String, tf: String, n: Int, k: String,
+        forceRecompute: Boolean = false, skip: Boolean = SupSkip.current(s)
     ): DistR {
-        if (!forceRecompute) cached(s, tf, n)?.let { return it }
+        if (!forceRecompute) cached(s, tf, n, skip)?.let { return it }
         // ⚠ 2026-11-03 t16（t4 的 R3）：已下线市场（旧收藏里的港股/A股）不当有源品种：
         //   不读旧批次、不折算、不算支撑，行内直接说「—不支持」（徽章另显示「不支持」）。
         if (MktData.symType(s) == "unsupported") {
@@ -346,11 +367,23 @@ object FavDist {
                     val vp = MktData.profileOf(show)
                     val cur = show.last().c
                     val prv = show[show.size - 2].c
-                    // 只取现价下方的支撑：第一 = 其中最高的一条，第二 = 次高的一条（与行情页 supShow 同源）。
-                    val below = vp.sup.filter { it < cur }
-                    val sup1 = below.maxOrNull()
-                    val sup2 = if (sup1 != null) below.filter { it < sup1 }.maxOrNull() else null
-                    val sup = sup1 ?: vp.sup.filter { it >= cur }.minOrNull()
+                    // 2026-11-05「跳过第一支撑」：选择规则**只调 SupSkip**（唯一所有者）——
+                    //   这里不再自己写「现价下方过滤 / 取前两条」这类选择逻辑，否则就是第二份。
+                    //   B = 现价下方（严格小于、保 S 顺序）；F = 关取前两条 / 开先丢最近一条再取前两条。
+                    //   与行情页 supShow **同源**（同一个 SupSkip 纯函数、同一个 cur=末根收盘）。
+                    val below = SupSkip.below(vp.sup, cur)
+                    val shownSup = SupSkip.shown(vp.sup, cur, skip)
+                    val sup1 = shownSup.getOrNull(0)
+                    val sup2 = shownSup.getOrNull(1)
+                    // 回退口径（spec §9.1 / §13.2 O4）：
+                    //  · 关态 或 B 原本为空 → 保留现有回退（现价上方最近一条，显示口径不改）；
+                    //  · 开态且 B 非空但被跳空（|B|==1）→ **软失败**，绝不回退上方支撑：
+                    //    那会把「已跌破」伪装成「距支撑」，正是本次要消掉的那类骗人显示。
+                    val sup = when {
+                        sup1 != null -> sup1
+                        !skip || below.isEmpty() -> vp.sup.filter { it >= cur }.minOrNull()
+                        else -> null
+                    }
                     r = if (sup != null && cur > 0) {
                         // 距支撑恒 ≥ 0（「有没有跌破」由图上的价格线表达，不由这个数表达）。
                         DistR(
@@ -383,9 +416,10 @@ object FavDist {
     }
 
     // fullSup:强制绕过派生缓存，用共享数据引擎当前批次重算支撑；网络由 MktData.acquire 预先完成。
-    fun fullSup(s: String, tf: String, n: Int): DistR = compute(s, tf, n)
+    fun fullSup(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): DistR =
+        compute(s, tf, n, skip)
 
     // lightPx:轻量重用派生缓存；过期后只从共享 K 线批次重算，不发网络请求。
-    fun lightPx(s: String, tf: String, n: Int): DistR =
-        cached(s, tf, n) ?: compute(s, tf, n)
+    fun lightPx(s: String, tf: String, n: Int, skip: Boolean = SupSkip.current(s)): DistR =
+        cached(s, tf, n, skip) ?: compute(s, tf, n, skip)
 }

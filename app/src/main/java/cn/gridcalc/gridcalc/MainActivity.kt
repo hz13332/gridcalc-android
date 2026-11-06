@@ -207,12 +207,17 @@ class MainActivity : Activity() {
         //   这一段曾经横跨三个文件，现在只剩上面那段墓碑。
     private lateinit var dblBtn: android.widget.Switch
     private var dbl = false
-    // t36（2026-10-29）：轨道颜色过渡的**当前帧记账**（0 = 还没有播过动画，起点用另一端终色）。
-    private var dblTrackAnim: android.animation.ValueAnimator? = null
-    private var dblTrackBg = 0
-    private var dblTrackStroke = 0
-    /** false = 首屏初始化阶段（此期间的状态回填不播颜色过渡，见 onCreate 的 dblBtn.post）。 */
-    private var dblTrackReady = false
+    // 2026-11-05 R2：轨道颜色过渡的**按 View 记账**（0 = 还没播过动画，起点用另一端终色）。
+    //   原先只服务 dblBtn 的 t36 专用字段已收口成这张弱引用表；行情页 mkt_sup_skip 复用同一实现。
+    private data class SwitchTrackState(
+        var anim: android.animation.ValueAnimator? = null,
+        var bg: Int = 0,
+        var stroke: Int = 0,
+        /** false = 首屏初始化阶段（此期间的状态回填不播颜色过渡）。 */
+        var ready: Boolean = false
+    )
+    private val switchTrackStates =
+        java.util.WeakHashMap<android.widget.Switch, SwitchTrackState>()
     private lateinit var calcHeroBox: View   // t141:净收益整块(idle 时 GONE)
 private lateinit var calcIdleHint: TextView
     private lateinit var statTilesTopline: View     // t28 B4: 四格那一行的上边线(稿 L676)
@@ -2948,26 +2953,33 @@ private fun recLoad() {
     // 问题：`drawable/switch_track.xml` 是 `<selector>`，颜色由状态直接给出 ⟹ 平台只在状态变化时
     //   重读一次，**瞬时跳变**；而滑块的**位置**有平台动画 ⟹ 观感是「钮在滑、轨道早已换完色」。
     // 做法：切换的那一瞬间由 Kotlin 用 ValueAnimator + ArgbEvaluator **临时接管**轨道 drawable，
-    //   逐帧 `dblBtn.track = GradientDrawable(插值底, 1dp 插值描边)`；动画一结束立刻
+    //   逐帧 `sw.track = GradientDrawable(插值底, 1dp 插值描边)`；动画一结束立刻
     //   `setTrackResource(R.drawable.switch_track)` 把轨道交回 selector ——
     //   **终态色与「开+按压」态仍由 selector 独家负责**（本文件不复制那三档色值）。
     //
+    // ⚠ 2026-11-05 R2：本实现**按任意 Switch 复用**（行情页 mkt_sup_skip 与计算页 dbl_btn 共用），
+    //   状态放 `switchTrackStates`（WeakHashMap，每 View 一份）——不许再写第二份插值逻辑。
     // ⚠ 动画开关必须尊重系统设置（本仓既有约定，见 motionEnabled / playPageAnim / animateSugHeight）：
     //   动画缩放 = 0（无障碍/开发者选项关动画）时**直接一帧到位**，不播、不留中间色。
-    // ⚠ 快速连点（中途反向）：先 cancel 上一个 animator，再**从当前帧颜色起播**
-    //   （dblTrackBg/dblTrackStroke 每帧记账），否则颜色会跳回起点。
+    // ⚠ 快速连点（中途反向）：先解除旧 animator 的接管标记再 cancel，然后**从当前帧颜色起播**
+    //   （state.bg/state.stroke 每帧记账），否则颜色会跳回起点。
     // ⚠ 时长/插值器沿用本仓「开关与切页」那一族：180ms + pgEaseOut（不新建插值器）。
     // ══════════════════════════════════════════════════════════════════════════════════════════
 
+    private fun switchTrackState(sw: android.widget.Switch): SwitchTrackState =
+        switchTrackStates.getOrPut(sw) { SwitchTrackState() }
+
     /** 轨道两态终色（底, 描边）—— 与 `drawable/switch_track.xml` 的两个 item 逐 token 对齐，**只读 token、不写字面量**。 */
-    private fun t36DblTrackTarget(on: Boolean): Pair<Int, Int> =
+    private fun switchTrackTarget(on: Boolean): Pair<Int, Int> =
         if (on) attrColor("colorAccentFill") to attrColor("colorOnPrimary")
         else attrColor("colorTrackOff") to attrColor("colorControlOutline")
 
     /** 过渡期用的临时轨道：形状/圆角/描边宽度与 `switch_track.xml` 一致（胶囊 = 半高、1dp 描边）。 */
-    private fun t36DblTrackDrawable(bg: Int, strokeColor: Int): android.graphics.drawable.GradientDrawable {
+    private fun switchTrackDrawable(
+        sw: android.widget.Switch, bg: Int, strokeColor: Int
+    ): android.graphics.drawable.GradientDrawable {
         val density = resources.displayMetrics.density
-        val h = if (dblBtn.height > 0) dblBtn.height else (26 * density).toInt()   // 兜底 = layout 的 26dp
+        val h = if (sw.height > 0) sw.height else (26 * density).toInt()   // 兜底 = layout 的 26dp
         return android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.RECTANGLE
             cornerRadius = h / 2f
@@ -2976,49 +2988,68 @@ private fun recLoad() {
         }
     }
 
-    private fun t36AnimateDblTrack(on: Boolean) {
-        if (!::dblBtn.isInitialized) return
-        dblTrackAnim?.cancel()
-        dblTrackAnim = null                      // 先置空：被 cancel 的那条 onAnimationEnd 据此判定「已被接管」
-        val (toBg, toStroke) = t36DblTrackTarget(on)
-        if (!motionEnabled()) {
-            // 系统关动画 ⟹ 一帧到位；终态与按压态都交回 selector（不残留任何中间色）。
-            dblTrackBg = toBg
-            dblTrackStroke = toStroke
-            dblBtn.setTrackResource(R.drawable.switch_track)
-            // ⚠ 2026-10-29 t36（实测踩到）：setTrackResource 只换 drawable 实例，**不会**把当前状态
-            //   灌给它（drawableStateChanged 只在状态变化时触发）⟹ selector 停在默认 item = 关态灰轨，
-            //   动画末尾会从蓝「啪」地跳回灰。必须显式补一次 setState。
-            dblBtn.trackDrawable?.setState(dblBtn.drawableState)
+    /** 交回 selector 并显式灌状态（`setTrackResource` 不触发 `drawableStateChanged`，必须补 `setState`）。 */
+    private fun restoreSwitchTrack(sw: android.widget.Switch) {
+        sw.setTrackResource(R.drawable.switch_track)
+        sw.trackDrawable?.setState(sw.drawableState)
+    }
+
+    /**
+     * 轨道颜色过渡（180ms / pgEaseOut / ArgbEvaluator）。供 dbl_btn 与 mkt_sup_skip 共用。
+     * - `motionEnabled()==false` 或首帧门未开（`ready=false`）⟹ 一帧到位并交回 selector；
+     * - 连点反向：旧 animator 先解除接管（`state.anim=null`）再 cancel，从当前帧颜色起播；
+     * - 结束：`setTrackResource` + `setState(drawableState)`，终态/按压态归 selector。
+     */
+    fun animateSwitchTrack(sw: android.widget.Switch, on: Boolean) {
+        val st = switchTrackState(sw)
+        st.anim?.let { old -> st.anim = null; old.cancel() }   // 先解除接管：被 cancel 的 end 回调据此早退
+        val (toBg, toStroke) = switchTrackTarget(on)
+        if (!motionEnabled() || !st.ready) {
+            // 系统关动画/首帧门未开 ⟹ 一帧到位；不残留任何中间色。
+            st.bg = toBg
+            st.stroke = toStroke
+            restoreSwitchTrack(sw)
             return
         }
-        val (offBg, offStroke) = t36DblTrackTarget(!on)
-        // 起点：中途反向时用**当前帧**颜色；否则用另一端终色（第一次切换时 dblTrackBg 还是 0）。
-        val fromBg = if (dblTrackBg != 0) dblTrackBg else offBg
-        val fromStroke = if (dblTrackStroke != 0) dblTrackStroke else offStroke
+        val (offBg, offStroke) = switchTrackTarget(!on)
+        // 起点：中途反向时用**当前帧**颜色；否则用另一端终色（第一次切换时 st.bg 还是 0）。
+        val fromBg = if (st.bg != 0) st.bg else offBg
+        val fromStroke = if (st.stroke != 0) st.stroke else offStroke
         val argb = android.animation.ArgbEvaluator()
         val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 180L
             interpolator = pgEaseOut
             addUpdateListener { a ->
                 val t = a.animatedValue as Float
-                dblTrackBg = argb.evaluate(t, fromBg, toBg) as Int
-                dblTrackStroke = argb.evaluate(t, fromStroke, toStroke) as Int
-                dblBtn.setTrackDrawable(t36DblTrackDrawable(dblTrackBg, dblTrackStroke))
+                st.bg = argb.evaluate(t, fromBg, toBg) as Int
+                st.stroke = argb.evaluate(t, fromStroke, toStroke) as Int
+                sw.setTrackDrawable(switchTrackDrawable(sw, st.bg, st.stroke))
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(a: android.animation.Animator) {
-                    if (dblTrackAnim !== a) return       // 快速连点：已被下一次切换接管，不许还原
-                    dblTrackAnim = null
-                    dblTrackBg = toBg
-                    dblTrackStroke = toStroke
-                    dblBtn.setTrackResource(R.drawable.switch_track)   // 交回 selector（终态 + 按压态）
-                    dblBtn.trackDrawable?.setState(dblBtn.drawableState)
+                    if (st.anim !== a) return       // 快速连点：已被下一次切换接管，不许还原
+                    st.anim = null
+                    st.bg = toBg
+                    st.stroke = toStroke
+                    restoreSwitchTrack(sw)          // 交回 selector（终态 + 按压态）
                 }
             })
         }
-        dblTrackAnim = anim
+        st.anim = anim
         anim.start()
+    }
+
+    /**
+     * 首帧门：冷启动/恢复态不播过渡（否则恢复的开态会演一遍「灰→蓝」）。
+     * 在 `sw.post{}` 里调用；交回 selector + `setState` + 清记账 + `ready=true`。
+     */
+    fun prepareSwitchTrack(sw: android.widget.Switch) {
+        val st = switchTrackState(sw)
+        st.anim?.let { old -> st.anim = null; old.cancel() }
+        st.bg = 0
+        st.stroke = 0
+        restoreSwitchTrack(sw)
+        st.ready = true
     }
 
     fun hideKeyboard(v: View) {
@@ -3253,6 +3284,10 @@ private fun recLoad() {
         setTheme(if (actual == "dark") R.style.Theme_GridCalc_Dark
         else R.style.Theme_GridCalc_Light)
         super.onCreate(savedInstanceState)
+        // 2026-11-05「跳过第一支撑」：必须在 setContentView **之前**恢复存值 ——
+        //   保证首帧 MktView.onDraw 经 MktPanel 拿到的就是正确模式（MktView 自身不读 SP）。
+        //   读取异常已在 SupSkip.restore 内吞掉并回落默认关（spec §5）。
+        SupSkip.restore(this)
         setContentView(R.layout.activity_main)
         // ⚠ 2026-10-16 t59：原来这里挂了一个 `addOnLayoutChangeListener` 兜底触发 `syncTabBars()`
         //   （指示条按稿 44% 算宽，首次进入时 tab 还没测量）。**本轮药丸改由布局声明式给宽**
@@ -3325,6 +3360,12 @@ private fun recLoad() {
             //     那时 tab 会被正确设成 "fav"。两条路径都统一由 showTab 决定，不再有例外。
             showTab("mkt", ANIM_FROM_R)
             (mktPage as? android.widget.ScrollView)?.scrollTo(0, 0)
+            // ⚠ 2026-11-06 用户报「从自选重进同一品种数据退回去」。修复**不靠**入口无条件强制刷新：
+            //   缓存新鲜度由 `MktData.cacheOlderThanDaily(LastDaily.at, MktCache.atOf)` 判 ——
+            //   · 缓存已新 ⟹ 零 K 线请求（mkLoad 的缓存命中路径，手动进入也不硬闯）；
+            //   · 已有更新的日线批次（LastDaily.at > cacheAt）⟹ loadStockParallel 先渲染缓存，
+            //     再后台刷新一次并重绘。
+            //   价格与 K 线不同步的根因（收盘后 /info 滞后一天）由 LastDaily 报价对账修掉。
             mktPanel.mkLoad()
         }
         mktPanel.onFavChanged = { favPanel.repaint() }
@@ -3345,6 +3386,12 @@ private fun recLoad() {
         // 自选只能等自己下一轮全量抓取。这里零新增请求（复用层吃 LastChart）。
         mktPanel.onChartReady = { sym ->
             if (::favPanel.isInitialized) favPanel.onMarketChartReady(sym)
+        }
+        // 行情页「跳过第一支撑」拨动 → 自选页只按该品种的新模式重算这一行的距支撑/距离比。
+        // ⚠ 零网络：FavPanel.onSupSkipChanged(sym) 只走 FavDist.recomputeFresh → MktData.readOnly；
+        //   整条链路不碰 MktData.acquire，也不新增任何取数入口（spec §9.3）。
+        mktPanel.onSupSkipChanged = { sym ->
+            if (::favPanel.isInitialized) favPanel.onSupSkipChanged(sym)
         }
 
         // ④ 启动时刷新一次 —— **已移到 onCreate 末尾**。
@@ -3636,20 +3683,14 @@ ladderNote = calcPage.findViewById(R.id.ladder_note)
             if (dbl == on) return@setOnCheckedChangeListener
             dbl = on
             paintDbl()
-            // 2026-10-29 t36：轨道颜色跟着滑块一起过渡（终态与按压态仍由 switch_track selector 负责）。
-            if (dblTrackReady) t36AnimateDblTrack(on)
+            // 2026-10-29 t36 / 2026-11-05 R2：轨道颜色跟着滑块一起过渡（终态与按压态仍由 selector 负责）。
+            animateSwitchTrack(dblBtn, on)
             onCalc(userInitiated = true)
         }
         paintDbl()
         // ⚠ t36：初始化那次 paintDbl() 触发的 isChecked 变化**不播颜色过渡**（冷启动不该有一段淡入）。
         //   在首帧后再开门：否则恢复的 dbl=true 会让 App 一打开就演一遍「灰→蓝」。
-        dblBtn.post {
-            dblTrackBg = 0
-            dblTrackStroke = 0
-            dblBtn.setTrackResource(R.drawable.switch_track)   // 首帧由 selector 直接给终态
-            dblBtn.trackDrawable?.setState(dblBtn.drawableState)
-            dblTrackReady = true
-        }
+        dblBtn.post { prepareSwitchTrack(dblBtn) }
         // 稿§1.1 保存数据按钮:默认disabled,点击落库暂存结果,1.6s后文案复原
         saveBtn = calcPage.findViewById(R.id.save_btn)
         // ⚠ 2026-10-03「清空数据」按钮：用户要求「计算界面也要有个清空数据的功能，
