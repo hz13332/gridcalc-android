@@ -1124,8 +1124,10 @@ object MktData {
     ): MutableList<KLine> {
         val out = mutableListOf<KLine>()
         val enc = URLEncoder.encode(sym.trim().uppercase(Locale.US), "UTF-8")
+        // 2026-11-07：10 年窗口的 Nasdaq CDN 缓存会少最新一根（实测 2513 行 vs 带 _ 的 2514 行，
+        // 最新日 11/05 vs 11/06）⟹ 请求带上唯一 query，强制回源；本地 5 分钟缓存/限流语义不变。
         val j = JSONObject(get(
-            "https://api.nasdaq.com/api/quote/$enc/historical?assetclass=$assetClass&fromdate=$fromdate&limit=9999",
+            "https://api.nasdaq.com/api/quote/$enc/historical?assetclass=$assetClass&fromdate=$fromdate&limit=9999&_=${System.currentTimeMillis()}",
             accept = "application/json", ua = "Mozilla/5.0", timeoutMs = timeoutMs))
         try {
             val rows = j.optJSONObject("data")?.optJSONObject("tradesTable")?.optJSONArray("rows")
