@@ -18,81 +18,12 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.pow
-    // 回填/失败/超标场景一律disabled(没有新结果可存)
-    /** 2026-10-03 用户裁定（两次）：手续费率 / 维持保证金率 **从界面上完全消失**。
- *  ① 「手续费率和维持保证金额移到设置界面去，这俩基本上固定的，不需要频繁改」
- *     ⟹ 当时搬到设置屏。
- *  ② 「维持保证金率和手续费率可以不要，感觉没啥作用」
- *     ⟹ **再推翻一次**：连设置屏那两行也删掉，屏上再也找不到它们。
- *
- * ⟹ 只保留两个内部常量，各有明确职责，不暴露给用户：
- *    手续费：FEE_TAKER（吃单 0.04%，市价建仓）/ FEE_MAKER（挂单 0%，网格限价单）。
- *    维持保证金率：按杠杆查表 MMR_KNOWN（币安实测），见 mmrOf。
- *
- * ⚠⚠ 关键背景（**用户自己指出来的**）：维持率不是无用参数，它是**杠杆的天花板本身**。
- *    引擎有硬门 `杠杆 × 维持率 ≥ 1 ⟹ 拒绝计算`（OverLeverageException，见其抛出点）。
- *
- * ⚠⚠ 2026-10-17 t15 **更正本段**（只改注释、逻辑一字未动）——
- *    原文写的是「⟹ 改为**由杠杆反推**（用户选定方案）：`mmr = 1/杠杆 × 0.9`，
- *    于是 `杠杆 × mmr ≡ 0.9 < 1` 恒成立」。**那是已被替换掉的旧方案，与实现不符**：
- *    真正在用的是下面 `MMR_KNOWN` 那张**阶梯表**（币安实测档位），
- *    `mmrOf()` 按「≤x 的最大档位边界」取整档、**不插值**。
- *    ⚠ 这条过期注释**已经把人带偏过一次**：t12 把它当成「OverLeverage 不可达」的
- *      数学证明引用，被 t13 实测推翻。故改准以免继续误导。
- *
- * ⚠ 现在真正的「天花板」在哪：`LEV_MAX = 150.0`（见其声明处）把输入钳到 150，
- *    而 150 档的维持率是 **0.4%** ⟹ `max(杠杆 × 维持率) = 150 × 0.004 = 0.6 < 1.0`，
- *    所以那道硬门**永远够不着**、`OverLeverageException` 实际不可达 ——
- *    原因是「杠杆被钳到 150 + 150 档只有 0.4%」，**不是**上面那个 `1/杠杆 × 0.9`。
- *    ⚠ 若日后放开 `LEV_MAX` 或改动档位表，这个结论会变 —— 改表时请一并复核本段。
- *
- * ⚠ 这**偏离稿**：稿 L597-609 有 fee / mmr 两个输入，稿 L783-784 有设置屏只读回显。
- *    是产品裁定，不是移植对齐。
- * ⚠ 风险已核对：linkPhigh 只读预测价与最低价，**不碰 fee/mmr**；
- *    唯一受影响的是「爆仓价」的取值 —— 而它正是维持率的定义本身，由杠杆反推是自洽的。
- * ⚠ 这两个常量必须放在**文件顶层**：Kotlin 的 `const val` 只允许出现在
- *    顶层 / 具名 object / companion object。写成 class 成员（`private const val`）
- *    编译期直接报「Const 'val' are only allowed on top level, in named objects,
- *    or in companion objects」—— 本轮踩过一次。
- */
-/**
- * ⚠⚠ 2026-10-03 手续费**按吃单/挂单拆开**（用户提供的币安实测值）。
- *
- * 改前是一刀切 [FEE_FIXED] = 0.0005，建仓/加仓/卖出**全都**按 0.05% 扣。
- * 用户给出实际费率是**两种不同性质**的：
- *   · 吃单 taker（限价单之外，成交即吃单）= **0.04%**
- *   · 挂单 maker（网格挂的限价单，挂在盘口等着成交）= **0%**
- *
- * ⟹ 对应到本引擎的三笔交易：
- *   建仓（在触发价市价开仓）  → **吃单 0.04%**
- *   网格加仓（跌穿一格补仓）  → **挂单 0%**
- *   网格卖出（涨破一格出货）  → **挂单 0%**
- *
- * ⚠ **强平本身是吃单**，但引擎的爆仓价公式只解"权益 ≤ 维持率×仓位"这个边界，
- *   不再叠一层强平手续费 —— 那属于成交细节，不改变强平**价**。
- * ⚠ 这是**偏离稿**：稿 L597-609 有 fee 输入框且全程同价。产品裁定，非移植对齐。
- * ⚠ 若日后费率可改：这里就是唯一出处，改两个常量即可。
- */
+
+
 private const val FEE_TAKER = 0.0004   // 吃单 0.04%（市价建仓）
 private const val FEE_MAKER = 0.0       // 挂单 0%（网格限价单）
 
-/**
- * ⚠⚠ 2026-10-03 **维持保证金率完整对照表**（用户提供，币安实测值）。
- *
- * 原话：「150：0.40%。100：0.5%。75：0.65%。50：1%。25：2%。20：2.5%。10：5%。5：10%」
- *
- * ⚠⚠ **推翻了本文件此前两次的判断**，两次都记在这里免得走回头路：
- *   ① 我曾断言「维持率不该跟杠杆挂钩，是独立常数」⟹ 写下 `MMR_FIXED = 0.0065`。
- *      **错** —— 它随杠杆单调下降，15x 是 5%，差 7.7 倍。
- *   ② 我曾用**两个点（15x=5% / 75x=0.65%）线性插值**，并把 75x 以上封顶 0.65%。
- *      **也错** —— 真表在 75x 以上继续降到 0.40%（150x），封顶会明显高估爆仓价；
- *      两点插值在 5x~20x 区间也偏得厉害（真值 10x=5%、5x=10%，插值给 5.7%/6.3%）。
- *
- * ⟹ 现在是**真表 + 按档取值**（阶梯函数，用户裁定「一档一档的算」，非插值）。
- *
- * 与两个已实测点一致（改表不影响它们）：15x=5%（1000SATS 组吻合）、
- * 75x=0.65%（XAG 组差 0.2%）。
- */
+/** Maintenance-margin tiers; each leverage key is an inclusive upper bound. */
 private val MMR_KNOWN: List<Pair<Double, Double>> = listOf(
     5.0 to 0.10,
     10.0 to 0.05,
@@ -104,35 +35,11 @@ private val MMR_KNOWN: List<Pair<Double, Double>> = listOf(
     150.0 to 0.004
 )
 
-/**
- * 按杠杆取维持保证金率：**表内精确命中 → 原值；表间 → 线性插值；表外 → 取最近端点**。
- *
- * ⚠ 表外取端点是**有意的保守选择**，不是偷懒：
- *   · 杠杆 < 5x  → 取 5x 的 10%。维持率越高 = 爆仓越早 = 报得更保守。
- *     若继续外推，1x 会算出 ~11.8%，那是凭空捏一个没测过的数。
- *   · 杠杆 > 150x → 取 150x 的 0.40%。LEV_MAX 就是 150，正常到不了这里。
- *
- * ⚠ 若日后拿到更完整档位表：**只改 [MMR_KNOWN]，本函数不动**。
- */
+/** Select the first tier whose upper bound contains lev; outside values use endpoint rates. */
 private fun mmrOf(lev: Double): Double {
     val x = if (lev.isFinite() && lev > 0) lev else 1.0
     val known = MMR_KNOWN
-    // ⚠⚠⚠ 2026-10-03 用户纠正：「错，还是2%，他是一档一档的算的」
-    //   ⟹ **阶梯函数，不是插值。** 26x 落在 25x 那一档里，所以是 **2%**，不是插出来的 2.1%。
-    //
-    // 【档位边界怎么定】表里每个点是**该档的上界**：
-    //     杠杆 ≤ 5   → 10%
-    //     杠杆 ≤ 10  → 5%
-    //     杠杆 ≤ 20  → 2.5%
-    //     杠杆 ≤ 25  → 2%      ← 26 落这里
-    //     杠杆 ≤ 50  → 1%
-    //     杠杆 ≤ 75  → 0.65%
-    //     杠杆 ≤ 100 → 0.5%
-    //     杠杆 ≤ 150 → 0.4%
-    //
-    // ⟹ 取「**≤ x 的最大档位边界**」那档的值（floor 到档）。
-    // ⚠ 改前是线性插值，错在：档位是**离散分档**，中间没有"半档"这回事，
-    //   插值出来的 2.1% 是**现实中不存在的数**，会算出一个假的爆仓价。
+    // This is a step lookup; do not interpolate between tier edges.
     var v = known[0].second
     for ((edge, rate) in known) {
         if (x <= edge) { v = rate; break }
@@ -172,39 +79,7 @@ class MainActivity : Activity() {
     private lateinit var tabSetupBar: View
 
     private val inp = mutableMapOf<String, EditText>()
-    // ⚠⚠⚠ [feeInp] / [mmrInp] 已删除（2026-10-03）。
-    //
-    // 【它们把「保存 / 恢复」两条路都打断了 —— 用户实报「数据清零，要重新计算」】
-    // 这两个是 `lateinit` 却**从来没被赋值**：计算屏那两行费率输入框早就删了，
-    // 连 `findViewById` 一起删了，可**代码引用还留着**，于是：
-    //     logRec()      读 feeInp.text      → UninitializedPropertyAccessException（保存崩）
-    //     restoreCalc() 写 feeInp.setText   → 同样崩（恢复崩）
-    //     onSaveInstanceState / onRestore   → 同样崩
-    // ⟹ 记录**根本存不进去**，所以进品种永远是空的 —— 看起来像「没有这功能」，
-    //   实际是**存和取两侧同时抛异常**。
-    //
-    // 【为什么编译器没报】lateinit 的赋值检查发生在**运行时**，编译期只要不直接取值就放过。
-    //   这也是为什么删输入框时「忘了摘引用」能一路溜到今天。
-    //
-    // ⟹ 费率现在由顶层 [FEE_TAKER] / [FEE_MAKER] 两个常量提供，
-    //   **不再需要存盘**；旧记录里残留的 "fee"/"mmr" 字段读出来直接忽略即可。
-    //
-    // ⚠ 教训（第二次同款错误）：删布局节点必须**同时删它的 Kotlin 引用**，
-    //   哪怕编译器不报。第一次是 calc 屏删 fee/mmr 行的 findViewById 漏了，
-    //   这次是这三个读写点漏了 —— 找齐方式是 `Select-String feeInp|mmrInp`，
-    //   **不是**等编译器报错。
 
-    // 稿 L783-784: 设置页那两行是计算页 in_fee / in_mmr 的【只读回显】。
-    // 改前它们在 Kotlin 里零引用, 一直显示布局里写死的 0.05 / 1。
-    // ⚠⚠ 2026-10-03 **设置屏这两行也删了**（用户第二次推翻，见上方常量区）。
-        //   page_settings.xml 里 set_fee_ro / set_mmr_ro 两个节点已删除。
-        //   ⟹ `setFeeRo` / `setMmrRo` 两个字段与这里的绑定**一并删除** ——
-        //     节点不存在时 findViewById 返回 null，任何读写都会 NPE。
-        //   ⟹ 费率不再是用户可改项，改由顶层 FEE_TAKER / FEE_MAKER 提供（见顶部常量区）。
-        //
-        // ⚠ t138 那次是「设置页 → 计算页」，t237 那次是「计算页 → 设置页」，
-        //   本轮是**彻底删掉**。三轮搬了两个来回，净结果 = 都没了。
-        //   这一段曾经横跨三个文件，现在只剩上面那段墓碑。
     private lateinit var dblBtn: android.widget.Switch
     private var dbl = false
     // 2026-11-05 R2：轨道颜色过渡的**按 View 记账**（0 = 还没播过动画，起点用另一端终色）。
@@ -234,9 +109,7 @@ private lateinit var calcIdleHint: TextView
     private lateinit var themeLight: View
     private lateinit var themeDark: View
 
-    // ⚠ 2026-10-28 t4 · `autoSw`（设置页「启动时刷新一次」的 Switch）字段已删除：
-    //   节点 `set_auto_sw` 已从 page_settings.xml 整行移除（用户裁定），
-    //   再留着 findViewById 会拿到 null ⟹ 布局与接线必须成对下线（本仓 t298/t316 的教训）。
+
 
     private var tab = "fav"
     private var mode = "follow"
@@ -278,12 +151,7 @@ private lateinit var calcIdleHint: TextView
     //   ——用户点的是「清空数据」，提示却出现在旁边「保存数据」按钮上（实机确认）。
     //   不是文案问题，是**反馈落在了你没点的那个按钮上**，等于没反馈。
     private lateinit var clearRecBtn: Button
-    // ⚠ 费率的说明见文件顶层 [FEE_TAKER] / [FEE_MAKER]（class 之前）。
-    //   这里只留一句指向，避免同一段墓碑散在两处互相漂移。
-    // ⚠⚠ [mmrFromLev] 已作废并删除（2026-10-03）：那个 `0.9/杠杆` 把维持率和杠杆绑死，
-    //   是错的。维持率改用按杠杆查表 MMR_KNOWN（币安实测），见顶层 mmrOf。
-    //   ⚠ 若日后要改档位表：只改顶层 MMR_KNOWN 那一处，这里不用动。
-    //     两处缺一即失效 —— 爆仓价只由 mmr 决定，别处传进来的一律不算数。
+
 
     // t104 新控件(计算页重做)
     // ⚠⚠ 2026-10-03 **用户裁定：杠杆倍率改为填空，不要滑杆**
@@ -415,9 +283,7 @@ fun clearCalcInputs() {
             inp["N"]!!.setText(rec.optInt("N").toString())
             inp["Po"]!!.setText(numStr(rec.optDouble("Po")))
             inp["q"]!!.setText(numStr(rec.optDouble("q")))
-            // "fee"/"mmr" 不再回填：两个输入框已删（墓碑见 [feeInp] 声明处）
-            // 同上
-            // 设置页费率回显一并删除（那一块节点已删）
+
             }
             gridMode = rec.optString("g").ifEmpty { "geo" }
             dbl = rec.optString("dbl") == "是"
@@ -679,20 +545,11 @@ fun clearCalcInputs() {
 
     // ---------- 主题 ----------
 
-    // ⚠ 2026-10-28 t4 · **`t211PaintSwitch()` 已删除**（连同它上面那整段开关配色说明）。
-    //   原因：设置页「启动时刷新一次」整行移除（用户裁定），它是本函数在**本文件的最后一处
-    //   调用点**；留着就是一个零调用点的 private 函数 = 死代码（静态扫描会报）。
-    //   它没有 `draftOnFill()` 那种「唯一实现某口径」的价值：
-    //   轨道四态一直住在 `switch_track.xml`（本函数只管 thumb 两态），
-    //   而计算屏「加倍建仓」开关的滑块两态由 XML 的 `android:thumbTint="@color/dbl_thumb"` 给，
-    //   不经过本函数 ⟹ 删它不影响任何在屏控件。
-    //   ⚠ 若日后重新引入设置页开关：thumb 两态 = 开 `colorOnPrimary` / 关 `colorThumbOff`，
-    //     轨道用 `@drawable/switch_track`（两态都带描边），别再把 trackTint 与 track 混用。
+
 
     private fun prefs() = getSharedPreferences("gridcalc", Context.MODE_PRIVATE)
 
-    // ⚠ 2026-10-28 t4 · `PREF_AUTO_REFRESH`（"auto_refresh_once"）已随设置页开关一并删除：
-    //   开关不在屏上，持久化键就没有读写的第二个主人；启动刷新改为恒定执行（见 onCreate 末尾）。
+
     private val PREF_LASTM = "mkt_last_sym"
 
     // v4 D10:主题读写的 SharedPreferences 全程 try/catch,失败降级为默认主题,不崩
@@ -1507,8 +1364,7 @@ private fun autoGridN(pl: Double, ph: Double): Int? {
             // 现在只保留「必须为正」这道闸(引擎本来也要 q>0), 口径与上面
             // 「杠杆倍率必须≥1」「手续费率不能为负」完全一致。
             if (q <= 0.0) throw IllegalArgumentException("每格数量必须大于 0")
-            // ⚠ 2026-10-03 维持保证金率改为**按杠杆查表**（15x=5% / 75x=0.65% 线性插值，
-            //   见顶层 mmrOf）。75x 以上按 0.65% 封顶 —— 只有两个实测点，不外推。
+            // Maintenance margin uses the stepped tiers defined by mmrOf.
             val mmr = mmrOf(l)
             // ⚠ 2026-10-03 这两个率已从界面删除（见顶层常量区的说明），改用内部常量。
 
@@ -3081,16 +2937,11 @@ private fun recLoad() {
         out.putString("tab", tab)
         for ((k, e) in inp) out.putString("in_$k", e.text.toString())
         if (::levText.isInitialized) out.putString("in_L", levText.text.toString())
-        // ⚠ "fee"/"mmr" **不再进 Bundle** —— 两个输入框已删（墓碑见 [feeInp] 声明处）。
-        //   留着这两行 ⟹ 每次切后台/转屏都 UninitializedPropertyAccessException。
+
         out.putBoolean("dbl", dbl)
     }
 
-    // v4§7 回前台取一次汇率(缓存6h内不动网;无轮询、无定时器、无后台常驻)
-    // ⚠ 2026-10-27 起本函数**多了前台定时拉取**（用户裁定，见 [autoPullTick] 段注释）：
-    //   onResume 开闸并排第一拍，onPause 关闸并撤掉排队中的 tick ⟹ 后台零请求。
-    //   ⚠ 从后台回来时**若距上次拉取已超过一个周期就立刻补一拍**（否则回来要先看 5 分钟旧数据）；
-    //     首次进入前台不补 —— 冷启动那条路 onCreate 本来就会取一轮，补一拍只会重复打一次。
+    // Ensure FX and schedule market refreshes only while the Activity is foregrounded.
     override fun onResume() {
         super.onResume()
         MktData.FX.ensure(this)
@@ -3101,10 +2952,7 @@ private fun recLoad() {
         uiHandler.postDelayed(autoPullTick, if (overdue) 0L else AUTOPULL_MS)
     }
 
-    /**
-     * 进后台：**立刻停表**，并移除已经排队但还没跑的那一拍。
-     * 这是「app 在后台就不拉取」的唯一实现点 —— 没有第二处、也不需要再判断一次可见性。
-     */
+    /** Remove the next periodic tick; in-flight and already-staggered work may finish. */
     override fun onPause() {
         super.onPause()
         autoPullOn = false
@@ -3254,7 +3102,7 @@ private fun recLoad() {
         //   为什么要它：用户实报「在自选里连点多下交易品种，尤其比特币 → 闪退」，
         //   但我在模拟器上**复现不出来**（连点 BTC/MU/AAPL/000660 均正常）。
         //   没有堆栈就只能猜 —— 而我今天已经因为「猜」错了好几轮
-        //   （先怪数据库缺失、再怪 symChanged、又怪 feeInp）。
+
         // ⟹ 落盘一份，用户下次复现后 adb pull 一下就是确定答案。
         //
         //   读取：root 后 `adb shell cat /data/data/cn.gridcalc.gridcalc/files/crash.txt`
@@ -3831,17 +3679,12 @@ ladderNote = calcPage.findViewById(R.id.ladder_note)
         themeDark.setOnClickListener { setMode("dark") }
         paintThemeSeg()
 
-        // ⚠⚠ 2026-10-28 t4 · **设置页「启动时刷新一次」整行移除**（用户裁定）：
-        //   开关 `set_auto_sw` 已从 page_settings.xml 删掉 ⟹ 原先这里的
-        //   findViewById<Switch> / isChecked 初始化 / setTrackDrawable /
-        //   t211PaintSwitch 染色 / OnCheckedChangeListener / PREF_AUTO_REFRESH 写入
-        //   全部**成对下线**（节点不存在时 findViewById 返回 null，非空断言版会直接 NPE）。
-        //   行为收敛：启动刷新**恒为默认值「开」**，见 onCreate 末尾那次单次刷新。
+
 
         savedInstanceState?.let { b ->
             for ((k, e) in inp) b.getString("in_$k")?.let { e.setText(it) }
             b.getString("in_L")?.let { t341SetLev(it.toDoubleOrNull() ?: 1.0) }
-            // ⚠ "fee"/"mmr" 不再从 Bundle 读（写入侧已删，见 onSaveInstanceState 处的墓碑）
+
             dbl = b.getBoolean("dbl", false)
             paintDbl()
         }
@@ -3857,43 +3700,17 @@ ladderNote = calcPage.findViewById(R.id.ladder_note)
         val startTab = savedInstanceState?.getString("tab")?.takeIf {
             it == "fav" || it == "calc" || it == "setup"
         } ?: "fav"
-        // ⚠⚠⚠ 2026-10-03 **必须在这里读回记录**，且必须在所有视图绑定之后。
-        //   放早了：recPaint() 会碰 recCount/recSize，那两个 View 在「数据」区块删除后已不再绑定
-        //   （虽已被 isInitialized 守卫，但 recs 读不到就永远空 —— 那才是关键）。
-        //   放晚了：finishLoad 的回填会早于 recLoad 执行 ⟹ 第一次进来读不到自己的记录。
+        // Restore saved records only after their result views have been bound.
         recLoad()
 
-        // ④ 启动时刷新一次(真的刷, 不是注释)。两道闸, 缺一不可:
-        //   1) 记得住上次看的品种  2) 那个品种现在确实还在
-        // ⛔ 首次安装没有"上次看的品种" ⟹ 什么都不做, 绝不让 mkLoad 显示「先输入品种」。
-        // ⛔ 只在 onCreate 跑这一次。搬到 onResume 就变成"每次回前台都刷" = 轮询, 硬门禁止。
-        // ⚠ 2026-10-28 t4：**原第三道闸「开关开着」已撤掉** —— 设置页那个「启动时刷新一次」
-        //   Switch 整行移除（用户裁定），行为收敛为**恒等于默认值「开」**（Oct-28 设置页稿：
-        //   「行为恒为默认启动刷新，不再需要暴露给用户」）。旧偏好键 auto_refresh_once 不再读，
-        //   曾经把它关掉的设备也会在下次冷启动刷新一次；取数逻辑（mkLoad / setSym）本身一字未动。
-        //
-        // ⚠⚠⚠ 2026-10-03 **必须放在这里（onCreate 最末），不能更早**。
-        //   原来它在 :2458，早于计算页视图绑定（:2671 `calcErr = findViewById(...)`）。
-        //   而 mkLoad **命中缓存时是同步的** ⟹ renderStock → finishLoad → restoreCalc
-        //   → showErr() 会立刻访问 calcErr ⟹ lateinit 未初始化 ⟹ **启动即闪退**。
-        //   实测堆栈：UninitializedPropertyAccessException: lateinit property calcErr
-        //             at ActivityThread.performLaunchActivity
-        //
-        //   ⚠ 触发它的是 :2463 的 `mktPanel.setSym(lastM)` ——
-        //     setSym 会置 `fromFav = true`（本轮为「自选进入也回填」加的），
-        //     于是这条**启动路径也被算作主动进入**，回填就此在绑定前开跑。
-        //   ⟹ 两处改动叠加才炸：视图绑定顺序 + fromFav 语义。单看任一处都发现不了。
+        // Restore after view binding: mkLoad may synchronously render cached data.
         val lastM = mktPanel.lastSymPersisted()
         if (lastM.isNotEmpty()) {
             mktPanel.setSym(lastM)
             mktPanel.mkLoad()
         }
         showTab(startTab)
-        // ⚠ 2026-11-02：启动即跑**一拍数据引擎**（自选表 + 当前行情）。
-        //   以前冷启动只取"上次看的那个品种"，自选其余行要等 5 分钟后那一拍才有数；
-        //   现在第一拍就在启动时打出去，两屏从第一屏起读的是同一批数据。
-        //   ⚠ 直接调 autoPull()（不用 autoPullTick）：那个 tick 在前台闸 autoPullOn=false 时
-        //     会直接返回，而 onResume 还没跑到 —— 会白丢一拍。
+        // Load the watchlist and current market once; later pulls use the foreground timer.
         uiHandler.post { autoPull() }
     }
     /**

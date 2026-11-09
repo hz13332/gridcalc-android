@@ -2138,196 +2138,70 @@ class FavPanel(
         submitRows(sorted.map { FavRow(it.it, it.d, it.m, it.ratio) })
     }
 
-    // 距离刷新(照稿 refreshFavDist):**逐品种**读它自己的 distWin(s) 窗;到一个补一个(行内逐条补数)。
-    // **t99 ②:删掉 5 秒重试环**。稿(可搜索:「重试环」)写得很直白:
-    //   「刷新时机:只在"App 被点开/回到前台"时刷一次,**不做任何定时轮询**」
-    // 稿里 FAVRetry 只在 :1641 被 clearTimeout 清除、从不排下一次;App 原先在
-    // finishRefresh 里 handler.postDelayed(r2, 5000) 且 bad>0 就无限重试、无上限无退避。
-    // 这不是洁癖:东财从 12:21 到 14:45 连续不通,那 2 小时 24 分里这个环打了约 8600 次、
-    // 每次必然失败——"明知不通还猛打"与"串行命中即停"是同一个原则问题。用户已拍板按稿删。
-    //
-    // 保留的刷新入口(删了环也不能变成"再也不刷新"):
-    //   onShow()       切回自选页 → 见 onShow：**只在进程内首次进入**真抓一轮(net=true，全量)；
-    //                  之后切页**不发任何取数请求**（2026-10-10 用户裁定：切页不刷，
-    //                  原"按缺值补刷 only=缺失集合"那条路径已删）
-    //   cycleSort       → 全量(用户显式动作「点列头」,本来就该整表重刷)
-    //   MainActivity.onDistCommitted → **only = 刚确认的那一个品种**(2026-10-12 裁定 B 改;
-    //                  改前是无参全量,配合全局窗口 = 改一个就全量重取,见 MktPanel 文件头墓碑)
-    //   add 成功后     只 repaint（新行没有值就顶着空/留底，等用户下一次显式动作）
-    //   MainActivity  回前台**不**调 onShow（onResume 只 ensure 汇率）⟹ 回前台不刷，无定时轮询
-    //   ⚠ 2026-11-02 **补一条**：`onShow` 现在带陈旧闸 —— 距上一轮刷新完成 ≥5 分钟才补一轮
-    //      （见 onShow ③）。5 分钟内反复切页仍是零请求，节奏与 MainActivity 的前台定时拉取一致。
-    // bg=后台轻量重算轮(本会话已成功的 key 直接复用现值,幂等)
-    // net=全局前台刷新轮：唯一取数口 MktData.acquire(refresh=true) 真正拉取；本类随后只用共享批次重算距离。
-    // ⚠ 网络失败不能从留底重算并刷新 DistR.ts；只保留旧 lastOk 和它原来的数据年龄。
-    // ⚠ 2026-10-10 起 onShow 不再传 only；**2026-10-12 裁定 B 改起，only 有了在用的调用点**
-    //   —— onDistCommitted 传 `setOf(刚确认的品种)`，只刷那一行（见上方「保留的刷新入口」）。
+    // Recompute each favorite with its own saved window; failed forced pulls must not refresh stale timestamps.
+    // onShow only paints stored values. MainActivity owns the foreground network cadence.
+    // `only` scopes explicit updates; `net=true` bypasses cache for a real refresh.
     fun refreshFavDist(bg: Boolean = false, only: Set<String>? = null, net: Boolean = false) {
-        // ⚠ 2026-10-12 裁定 B 改：删掉循环外那句 `val (tf, n) = mkt.distWin()`（全局窗口）。
-        //   现在窗口**逐品种**在 for 循环里取（见下方 `mkt.distWin(s)`）—— 每个品种只受它
-        //   自己的 gridcalc_win_v1[s] 影响，别人确认窗口动不到它的 key。
-        // ⚠⚠⚠ 2026-10-08 用户真机 **28 个品种**（截图 `实时 28 / 无源 1`）——**请求量爆炸的真正源头**。
-        //   ⚠ 2026-10-10 补记：下面【修法】里那句「onShow → 传缺失集合」**已作废** ——
-        //     用户当天裁定切页不刷，onShow 那条调用整个删了（见 onShow ③ 的墓碑注释）。
-        //     only 参数本身与下面这段修法对**其它调用点**仍然成立，故保留原文不改。
-        //
-        // 【症状】用户报「大宗商品老是无源」「那我只能慢慢刷新了」。
-        // 【机制】onShow 的判据是「**有没有任何一行**缺值」(anyMissing)，而只要有任何一行缺失
-        //   （哪怕只有那条一直失败的商品），就调 refreshFavDist() ⟹ **刷全部 28 个**。
-        //   28 品种 × 1~2 腿 ≈ **40~50 条请求**一次性打出去 ⟹ 必撞东财限流
-        //   ⟹ 又制造出新的失败行 ⟹ 下次切页又是全量 ⟹ **自激死循环**。
-        //   用户看到的「慢慢刷新」其实是这个环在反复打。
-        //
-        // 【为什么这是实现偏离裁定，不是设计】用户 2026-10-05 的原话是
-        //   「有数据的行切页不刷，**但一个值都没有的行要补**」——**补的是那一行**。
-        //   实现把"要不要刷"正确接到了 anyMissing，却把"**刷谁**"落成了全量。
-        //   一句话：判据对了，作用域错了。
-        //
-        // 【修法】加 only 参数：只补真正缺的那些行。
-        //   · onShow → 传缺失集合（2026-10-10 裁定切页不刷，该路径已删）
-        //   · 点列头 cycleSort → 仍传 null（保持原有**全量**语义，用户显式动作、本就该整表刷）
-        //   · 确认窗口 onDistCommitted → 传 `setOf(sym)`（2026-10-12 裁定 B 改：**只刷那一个品种**）
-        //     ⚠ 2026-10-10 曾记「only 已无在用的调用点」——**自 2026-10-12 起不再是**，
-        //       它现在是「改一个只重算一行」的唯一入口，删掉就等于把选择权也删了。
-        //   ⚠ 错峰索引用**过滤后**的 syms（下方 staggerIdx），这样只补 1 行时不会白等
-        //     "它在全集里排第 7" 的那 4 秒。
         val all = FavStore.get(act).map { it.s }.distinct()
         val syms = if (only == null) all else all.filter { it in only }
         if (syms.isEmpty()) return
         val seq = ++distSeq
         val total = syms.size
         val done = AtomicInteger(0)
-        val bad = AtomicInteger(0)
-        for (s in syms) {
-            // 「待取数」第四态的写入点之一（t35）。
-            // ⚠⚠ 2026-10-03 **这里原来确实是惊群**（上面「不加 sleep / 无节流无上限」那条旧注释已作废）：
-            //   起因是实测出来的：东财**限流**。判别实验（同一 URL 连打）——
-            //       第1次 空响应 → 等 45s → 第2次 40根 ✅ → 立刻第3次 空响应 ❌
-            //   自选屏一次刷 5 个品种、每品种 2 条腿 ≈ 10+ 请求**同时**打出去 ⟹ 必撞限流。
-            //   表现：撞上的那个品种显示「—无源」。黄金稳定中招（排最后，
-            // ⟹ 改成**错峰启动**：每个品种的 Thread 起来后先 sleep 一个按序号递增的间隔再取数。
-            //   ⚠ 用 Thread.sleep 错峰而不是排队，**刻意为之**：保持每品种独立、
-            //     失败隔离、互不阻塞的原有形状，只改「什么时候开始打」。
-            //     若改成串行队列，一个慢品种会拖住后面所有 —— 那是更大的行为变更。
-            //   ⚠ 300ms 是**实测限流窗口的保守取值**，不是精确值（45s 冷却对应的是密集连打）。
-            //   ⚠ 只错峰**开始**，不限并发上限 —— 品种极多时总时长会线性变长。
-            //     自选通常十几条以内可接受；上百条得换成真正的令牌桶。
-            //
-            // ⚠⚠ 2026-10-08 **按品种数自适应**（用户真机自选 **28 个品种**，截图实测
-            //   `实时 28 / 无源 1`）。原值恒 300ms 是按"十几条以内"估的，28 条时：
-            //   · 错峰总窗口只有 28×300ms ≈ 8.4s，而请求总量 28 品种 × 1~2 腿 ≈ 40~50 条
-            //     ⟹ 平均仍达 ~5 条/秒，**正是东财限流窗口的密集区**
-            //     （MktData 侧实测记录：连打第 1 次就空响应、要等 45s 才恢复）；
-            //   · 撞上的那条显示「—无源」，而**从没成功过的品种**没有任何留底可兜
-            //     ⟹ 这才是用户那条布伦特原油 `B00Y` 的处境。
-            //   超过 20 条就把间隔加倍：牺牲的是总时长（用户已接受"慢慢刷新"），
-            //   换来的是**单位时间请求量减半**，直接降低撞限流的概率。
-            //   ⚠ 这不是把 300ms 调大这么简单 —— 十几条以内**必须保持原 300ms**，
-            //     否则就是拿常见场景的体验去补极端场景的坑。
-            // ⚠ 2026-10-12 裁定 B 改：**每个品种进循环时定死它自己的窗口**（gridcalc_win_v1[s]，
-            //   无记录回落 ("M" to 20)）。下面 key / cached / lastOk / recomputeFresh / fullSup /
-            //   lightPx / display **七处同用这一份 (tf,n)** ⟹ 换窗口只换这一个品种的 key。
-            //   改前这份 (tf,n) 是循环外的全局值：一变，**所有**行的 key 同时变 → 新鲜缓存
-            //   全 miss → 全量重取（用户报的「改了 TSLA 的窗口，退回自选又把全部品种取了一遍」）。
+        val staggerMs = if (syms.size > 20) 600L else 300L
+        for ((staggerIdx, s) in syms.withIndex()) {
+            // Keep each fetch independent; delay worker creation to preserve rate-limit spacing without sleeping threads.
             val (tf, n) = mkt.distWin(s)
-            val staggerMs = if (syms.size > 20) 600L else 300L
-            val staggerIdx = syms.indexOf(s).coerceAtLeast(0)
             pendingSyms.add(s)
-            Thread {
-                if (staggerMs > 0 && staggerIdx > 0) {
-                    try { Thread.sleep(staggerIdx * staggerMs) } catch (_: InterruptedException) { }
-                }
-                var r: DistR? = null
-                val k = FavDist.key(s, tf, n)
-                val shown = FavDist.cached(s, tf, n) ?: FavDist.lastOk(s, tf, n)
-                if (!net && bg && FavDist.doneOk(k) && shown != null) {
-                    r = shown
-                } else {
-                    try {
-                        // 所有网络只走唯一数据入口。只有 MainActivity 的前台定时器传 net=true，
-                        // 此时必须 refresh=true 绕过 MktCache/MktSave；普通界面联动只读已有批次。
-                        // ⚠ 2026-11-03 t16（t4 的 R3）：已下线市场（旧收藏里的港股/A股）
-                        //   **不发请求、不折算**，行内直接给「—不支持」（徽章另显示「不支持」）。
-                        if (MktData.symType(s) == "unsupported") {
-                            r = DistR(false, why = "—不支持")
-                        } else {
-                            val bars = MktData.acquire(s, tf, refresh = net)
-                            if (net && bars.isEmpty()) {
-                                // 本轮未取得新批次：不能再从旧留底重算并把 DistR.ts 伪装成当前。
-                                // display() 会保留 lastOk 的旧时间，让用户仍能看到留底但不报它是新鲜数据。
-                                r = DistR(false, why = "—无源")
+            val startFetch = Runnable {
+                Thread {
+                    var r: DistR? = null
+                    val k = FavDist.key(s, tf, n)
+                    val shown = FavDist.cached(s, tf, n) ?: FavDist.lastOk(s, tf, n)
+                    if (!net && bg && FavDist.doneOk(k) && shown != null) {
+                        r = shown
+                    } else {
+                        try {
+                            // Unsupported markets must not issue a data request.
+                            if (MktData.symType(s) == "unsupported") {
+                                r = DistR(false, why = "—不支持")
                             } else {
-                                // 中文名来自内置离线目录（UsNames），首帧已可读 ⟹ 这条旁路补名已删除。
-                                r = if (net) FavDist.recomputeFresh(s, tf, n) else FavDist.lightPx(s, tf, n)
+                                // Only the centralized forced-refresh path bypasses the shared cache.
+                                val bars = MktData.acquire(s, tf, refresh = net)
+                                if (net && bars.isEmpty()) {
+                                    // Do not re-compute from a saved batch and make stale data look fresh.
+                                    r = DistR(false, why = "—无源")
+                                } else {
+                                    r = if (net) FavDist.recomputeFresh(s, tf, n) else FavDist.lightPx(s, tf, n)
+                                }
                             }
+                        } catch (_: Exception) {
                         }
-                    } catch (_: Exception) {
                     }
-                }
-                // 稿970:无支撑(soft,数据已到)≠拉取失败,不进5秒重试环
-                if (r == null || (!r.ok && !r.soft)) bad.incrementAndGet()
-                act.runOnUiThread {
-                    // 「待取数」的移除点（t35）。**必须在最前面、且在 seq/hidden 早退之前**：
-                    // 否则被丢弃的旧世代（seq 不匹配）会把一个**已经不再取**的品种
-                    // 永远留在 pendingSyms 里 ⟹ 那行永远显示「待取数」不消失。
-                    pendingSyms.remove(s)
-                    if (seq != distSeq || hidden) return@runOnUiThread
-                    val disp = FavDist.display(s, tf, n, r)
-                    // 按符号找到行,只重绑该行(不碰其他行、不重建列表)。
-                    updateDist(s, disp)
-        t112CallSrcRow()
-                    if (done.incrementAndGet() == total) finishRefresh(bad.get())
-                }
-            }.start()
+                    act.runOnUiThread {
+                        // Clear the marker even when this result belongs to an older refresh generation.
+                        pendingSyms.remove(s)
+                        if (seq != distSeq || hidden) return@runOnUiThread
+                        val disp = FavDist.display(s, tf, n, r)
+                        updateDist(s, disp)
+                        t112CallSrcRow()
+                        if (done.incrementAndGet() == total) finishRefresh()
+                    }
+                }.start()
+            }
+            val delayMs = staggerIdx * staggerMs
+            if (delayMs == 0L) startFetch.run() else handler.postDelayed(startFetch, delayMs)
         }
     }
 
-    private fun finishRefresh(bad: Int) {
-        // t99 ②:原先这里是 handler.postDelayed(r2, 5000) 的 5 秒重试环,已按稿删除
-        // (稿 :1665「不做任何定时轮询」)。**不排下一次**——失败就停在失败态,
-        // 等下一次用户驱动的入口(切回自选页/回前台/加自选)再来刷。
-        // 刷新完成后**一律重排重绘**。这里原来写的是「排序激活(非off)时才重排」, 并给那条
-        // 条件安了一个**稿依据**(说稿里有个排序开关可判非 off) —— 我核过: 稿 923 行全文
-        // 的 off 零命中, 稿里根本没有这个状态, 那个依据是不存在的, 已删(原句也一并删掉,
-        // 不留引用, 免得下一个 grep 它的人当成还活着的稿构造)。
-        // 真实语义: getSort 三个出口已收敛, 永不返回 off ⟹ 原来那个条件**恒真**,
-        // 于是每次刷新后都 repaint, 死条件随之删掉。
-        // 队长裁定保留该行为: ①「刷新完本来就该重绘」更朴素, 不必拿排序状态当开关;
-        // ② 省掉一个死分支路径更短; ③ 稿里对应的就是刷新后 paintFav 那条路径。
-        // ⚠ 这是**行为变过的, 不是 bug, 别修回来**: 改前只有排序非 off 时才重排。
-        //   敢留的依据: off 已不可达, 恒真与改前的默认路径(dist:desc)是同一条, 没有新
-        //   行为进入任何可达路径; 且 finishRefresh 每轮只调一次, repaint 无动画, 不会闪。
+    private fun finishRefresh() {
         repaint()
     }
 
-    // 进自选页(稿showTab('fav')→refreshFavDist):重绘;取数**只在进程内首次进入**那一次。
-    // ⚠⚠⚠ 2026-10-10 **用户裁定：切页不刷**。原话：「每次到自选页面就要自动刷新数据，
-    //   明明只是随便切一下页面而已。」⟹ 只有进程内首次进入才真抓一轮（下面 ②）；
-    //   此后切回本页**一个取数请求都不发**（下面 ③ 的位置原本是"按缺值补刷"那条路径，已删）。
-    //   这是对 2026-10-05「没有获取到的，可以在限流措施内继续刷，但是只刷新他」的**取代**，
-    //   不是回退到更早的全量刷：两条都不再要了。
-    //   ① 与 ② 保持原样；刷新入口只剩 cycleSort（全量）/ MainActivity.onDistCommitted
-    //     （only = 刚确认的品种，2026-10-12 裁定 B 改）两处用户显式动作。
+    /** Show persisted watchlist values; network refresh is centralized in MainActivity. */
     fun onShow() {
         hidden = false
-        // ① **留底先上屏**：repaint 走 FavDist.shown()（cached 的 ok/soft → 落盘 lastOk 旧值），
-        //    不等网络 ⟹ 冷启动/断网也不会先画一屏空行。
         repaint()
-        // ⚠ 2026-10-10：这里原有 `val (tf, n) = mkt.distWin()`，只为下面 ③ 的
-        //   `FavDist.hasValue(s, tf, n)` 提供窗口参数；③ 删掉后 tf/n 再无读者
-        //   （编译器报 "Variable 'tf' is never used"），一并删。distWin() 是纯 getter
-        //   （读窗设置，不取数、无副作用），不再调用它**不改变任何行为**。
-        //   ⚠ 2026-10-12 裁定 B 改补记：那个**无参** distWin() 连同全局 DistWin 一起删了
-        //     （现在是 `distWin(品种)`，见 MktPanel 文件头墓碑）——本处本来就没读者，不受影响。
-        val syms = FavStore.get(act).map { it.s }.distinct()
-        if (syms.isEmpty()) return
-
-        // ②③ ⚠⚠⚠ 2026-11-02 **用户裁定：自选页不取数**（原话：自选页本身不需要拉取数据，
-        //   它只需要使用数据进行计算；拉取只由数据引擎做，任意界面都可以触发自动拉取）。
-        //   ⟹ 这里不发请求，onShow 只 `repaint()`；全局前台 timer 在 MainActivity 调
-        //     refreshFavDist(net=true)，由 MktData.acquire(refresh=true) 刷新整张自选表；
-        //     行情页取数也走同一个 acquire 入口。距离只从数据引擎已落地的批次计算。
-        //   ⚠ 不要再往 onShow 里加任何 form of 取数 —— 那正是这次要消掉的东西。
     }
 
     /**
