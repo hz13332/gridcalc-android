@@ -182,15 +182,16 @@ object MktData {
         if (Regex("00Y$").containsMatchIn(u)) return "cmdty"
         if (u.contains("XAU") || u.contains("GOLD") || u.startsWith("GC=F")) return "gold"
         if (u.contains("XAG") || u.contains("SILVER") || u.startsWith("SI=F")) return "silver"
-        // ── 市场判定（顺序：商品 → 金银 → A股/港股(不支持) → 韩股 → 加密 → 美股）──
-        // ⚠ 2026-11-03 用户裁定：「港股和 a 股去掉」「其他源全部去掉，不留遗留」。
-        //   但输入 00700 / sh688825 时**不许报「无源」** —— 那是把"我们不支持"说成"源挂了"，
-        //   用户会一直重试。它们在这里落到 `unsupported`，由 [unsupportedText] 给明确提示。
-        if (Regex("""^(SH|SZ|BJ)\d{6}$""", RegexOption.IGNORE_CASE).matches(u)) return "unsupported"  // A 股
+        // 市场判定：商品/贵金属 → A股/港股 → 韩股 → 加密 → 美股。
+        // 2026-11-03 曾下线 A/H；2026-11-19 用户要求恢复，并指定 Tencent 单一数据源。
+        // A 股需带 SH/SZ/BJ 前缀；无前缀的六位数字仍按韩股解析，避免代码冲突。
+        // 港股接受纯 1–5 位代码及 HK 前缀代码；行情腿为 Tencent。
+        if (Regex("""^(SH|SZ|BJ)\d{6}$""", RegexOption.IGNORE_CASE).matches(u)) return "ashare"  // A 股
         if (Regex("""^\d{6}$""").matches(u)) return "kr"            // 韩股（Naver 单源）
-        if (Regex("""^\d{1,5}$""").matches(u)) return "unsupported" // 港股（含 00700）等纯数字
-        // ⚠ 2026-10-07 用户裁定「不要外汇了，美债就只保留TLT」—— forex/bond 两个 symType 取值
-        //   **整体退役**，连专属取数腿一起删了；本轮（2026-11-03）再把港股/A股也删掉。
+        if (u.matches(Regex("^HK[0-9]{1,5}$"))) return "hk"
+        if (Regex("""^\d{1,5}$""").matches(u)) return "hk" // 港股（含 00700）纯数字
+        // 2026-11-03 retired FX/bond and removed A/H; the 2026-11-19 user request restored A/H via Tencent.
+        // FX/bond remain unsupported; A/H now have an explicit market classifier and Tencent K-line leg.
         //   · 外汇：没有任何源再放行 CURRENCY ⟹ 硬搜 EURUSD 只会得到「无匹配」，
         //     **不会**掉进下面的 crypto 分支白打一次币安。
         //   · 美债：TLT 是 ETF，走最后的 stock 腿，本来就不需要 bond 这个类型。
@@ -201,23 +202,9 @@ object MktData {
         return "stock"
     }
 
-    /**
-     * 已下线市场的**明确提示**（用户 2026-11-03 裁定：「港股和 a 股去掉」）。
-     *
-     * ⚠ 文案必须说「不支持」，不能说「无源 / 未取到」——后者会让用户以为刷新几次就有了。
-     * ⚠ 这是 `symType == "unsupported"` 的**唯一文案来源**：行情页状态行 [legsText]、
-     *   取数入口 [fetchStocks] 都从这里取，避免两处各写一句、迟早说岔。
-     */
-    fun unsupportedText(sym: String): String {
-        val u = canonicalSym(sym)
-        return when {
-            Regex("""^(SH|SZ|BJ)\d{6}$""", RegexOption.IGNORE_CASE).matches(u) ->
-                "不支持 A 股（已下线；现只支持美股/韩股/加密/大宗商品）"
-            Regex("""^\d{1,5}$""").matches(u) ->
-                "不支持港股（已下线；现只支持美股/韩股/加密/大宗商品）"
-            else -> "该市场不支持（已下线：港股/A股）"
-        }
-    }
+    /** Clear message for unsupported formats; supported A/H symbols are classified earlier. */
+    fun unsupportedText(sym: String): String =
+        if (canonicalSym(sym).isEmpty()) "请输入品种代码" else "该品种代码暂不支持"
 
     /**
      * ⚠ 2026-10-07 **行情屏最后一次画出来的K线（跨屏共享，不再为自选重复取数）**。
@@ -1701,13 +1688,10 @@ private fun raceOk(
         }
         legsBySym[normSym(sym)] = LegBatch(rows, System.currentTimeMillis())
     }
-    // ⚠ 2026-11-03 用户裁定「数据源收敛为一家」后，这里**不需要任何专腿**：
-    //   ETF 与普通股同路由（美股只有 Nasdaq 一条腿）；而且 ETF 也进不了搜索候选 ——
-    //   远端召回要过 `us_dir.tsv` 的准入闸（见 [MktSuggest.mergeNasdaqHits]）。
+    // 每个市场在这里声明唯一行情腿：韩股 Naver、美股 Nasdaq、A 股/港股 Tencent；不设替补源。
     private fun stockLegs(
         sym: String, tf: String, count: Int,
-        // ⚠ 2026-10-15 t6：只透传给 Nasdaq 腿（实时价开关 + 序号闸，见 [fetchStocks]）。
-        //   Naver 腿签名不动，行为逐字不变。
+        // wantLive / request sequence / LastDaily controls are Nasdaq-only; Tencent supplies K-lines.
         wantLive: Boolean = false,
         stillCurrent: () -> Boolean = { true },
         /** 2026-11-06：见 [fetchNasdaq] 的 recordLastDaily（辅助取数不得刷新 LastDaily.at）。 */
@@ -1729,13 +1713,11 @@ private fun raceOk(
         if (ty == "kr") return listOf(
             srcKey("Naver", "kr") to { fetchNaver(sym, tf, count) }
         )
-        // ⚠ 2026-11-03 用户裁定「美股只用 nasdaq、韩股用 naver，其他源全部去掉」：
-        //   股票腿从此**只有两条单腿**，没有任何兜底 / 替补 / 第二腿：
-        //     kr          → Naver（唯一）
-        //     stock       → Nasdaq（唯一）
-        //     unsupported → **无腿**（港股 / A 股已下线），[fetchStocks] 入口直接抛
-        //                   [unsupportedText] 的明确提示，不进入任何取数分支。
-        //   ⚠ 贵金属 / 大宗不走这里（见 [metalLegs]，东财单源）。
+        // 2026-11-19：A 股与港股经用户明确要求恢复；两者使用 Tencent，但仍各自只有一条腿。
+        // 贵金属 / 大宗不走这里（见 [metalLegs]，东财单源）。
+        if (ty == "ashare" || ty == "hk") return listOf(
+            srcKey("Tencent", ty) to { fetchTencent(sym, tf, count) }
+        )
         if (ty == "stock") return listOf(
             srcKey("Nasdaq", ty) to {
                 fetchNasdaq(sym, tf, count, stillCurrent = stillCurrent,
@@ -1799,7 +1781,7 @@ private fun raceOk(
         /** 2026-11-06：见 [fetchNasdaq] 的 recordLastDaily。 */
         recordLastDaily: Boolean = true
     ): List<VendorKs> {
-        // ⚠ 已下线市场先给**明确提示**，不要走「该品种没有可用行情源」那条泛化文案 ——
+        // ⚠ Unsupported code formats get a clear message rather than a generic "no market source" failure.
         //   后者是"源挂了"的语义，用户会一直重试一个永远不会来的结果。
         if (symType(sym) == "unsupported") throw Exception(unsupportedText(sym))
         val n = max(5, min(FETCH_N, count))
@@ -1911,6 +1893,70 @@ private fun raceOk(
     // 东方财富push2his(secid按EMID:商品/贵金属期货,未命中走emSecid美股探测):行=date,
     // open,close,high,low,volume,amount(oc在hl前);Q取3倍月数供toQuarterly合成
     // (照搬,mq上限300);v取份额成交量f56(与NQ/YH同股数口径直接比),qv取金额f57
+    /** Tencent market code: A shares keep SH/SZ/BJ prefixes; HK numeric codes are five-digit padded. */
+    internal fun tencentSymbol(sym: String): String? {
+        val code = canonicalSym(sym)
+        return when (symType(code)) {
+            "ashare" -> code.lowercase(Locale.US)
+            "hk" -> {
+                val digits = if (code.startsWith("HK")) code.drop(2) else code
+                if (digits.isEmpty() || digits.any { !it.isDigit() }) null
+                else "hk" + digits.padStart(5, 48.toChar())
+            }
+            else -> null
+        }
+    }
+
+    private fun tencentPeriod(tf: String): String = when (tf.uppercase(Locale.US)) {
+        "D" -> "day"
+        "W" -> "week"
+        "M", "Q" -> "month"
+        else -> throw EmNoDataException("腾讯不支持该 K 线周期")
+    }
+
+    /** Parse only adjusted qfq rows; never silently fall back to unadjusted bars. */
+    internal fun parseTencentKlines(payload: String, sym: String, tf: String): List<VendorKs> {
+        val code = tencentSymbol(sym) ?: return emptyList()
+        val period = try { tencentPeriod(tf) } catch (_: Exception) { return emptyList() }
+        val rows = try {
+            JSONObject(payload).optJSONObject("data")?.optJSONObject(code)?.optJSONArray("qfq$period")
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+        val bars = ArrayList<KLine>(rows.length())
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONArray(i) ?: continue
+            if (row.length() < 7) continue
+            val t = parseNasdaqDate(row.optString(0).trim().take(10))
+            val o = row.optString(1).toDoubleOrNull() ?: continue
+            val c = row.optString(2).toDoubleOrNull() ?: continue
+            val h = row.optString(3).toDoubleOrNull() ?: continue
+            val l = row.optString(4).toDoubleOrNull() ?: continue
+            val v = row.optString(5).toDoubleOrNull() ?: continue
+            val amount = row.optString(6).toDoubleOrNull() ?: continue
+            if (t == 0L || !listOf(o, c, h, l, v, amount).all { it.isFinite() } ||
+                o <= 0.0 || c <= 0.0 || h <= 0.0 || l <= 0.0 || v < 0.0 || amount < 0.0
+            ) continue
+            bars.add(KLine(t, o, h, l, c, v, amount))
+        }
+        if (bars.size < 3) return emptyList()
+        bars.sortBy { it.t }
+        return listOf(VendorKs("Tencent", bars))
+    }
+
+    fun fetchTencent(sym: String, tf: String, count: Int, timeoutMs: Int = 10000): List<VendorKs> {
+        val code = tencentSymbol(sym) ?: throw EmNoDataException("腾讯不支持该股票代码")
+        val period = tencentPeriod(tf)
+        val n = max(5, min(FETCH_N, count))
+        val requestCount = if (tf.uppercase(Locale.US) == "Q") min(n * 3, 640) else n
+        val url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=" +
+            "$code,$period,,,$requestCount,qfq"
+        val body = get(url, accept = "application/json", timeoutMs = timeoutMs)
+        return parseTencentKlines(body, sym, tf).ifEmpty {
+            throw EmNoDataException("腾讯未返回足够的复权 K 线")
+        }
+    }
+
     fun fetchEastmoney(sym: String, tf: String, count: Int, timeoutMs: Int = 10000): List<VendorKs> {
         val code = canonicalSym(sym)
         val secid = emSecid(code) // ⑤收口:EMID优先→105/106/107探测并缓存(稿emSecid)
@@ -2894,14 +2940,15 @@ class StepR(val v: Double?, val why: String) {
         //     K 线先到、汇率还没到，`fxify()` 同样拿到 null。
         //     ⟹ 修法必须**不依赖任何时序**，所以下面用读时派生，而不是「启动时先装一次」。
         //
-        // 【只留 KRW】港股 / A 股下线后，`curOf` 只可能返回 KRW / USD（见那里），
-        //   所以汇率层**只取、只兜底韩元**：不再请求、不再保存 HKD / CNY。
+        // 2026-11-19: A/H Tencent support restores CNY/HKD alongside the existing KRW conversion path.
+        // The shared FX pipeline fetches all required currencies and keeps dated read-time fallbacks.
         //
         // 【兜底值来源】与本 App 主源同一个接口的实测快照（2026-10-15 取，接口日期 2026-10-14）：
         //     https://api.frankfurter.dev/v1/latest?base=USD&symbols=KRW
         //     {"date":"2026-10-14","rates":{"KRW":1336.79}}
         //   备源交叉核对（同日 https://open.er-api.com/v6/latest/USD）：KRW 1339.81 ——
         //   两源一致（差 <0.3%）。
+        // CNY=6.6672 and HKD=7.8467 are Frankfurter/ECB reference rates for 2026-11-18.
         //
         // 【口径】与 `rateOf` 完全一致：**1 USD = rate 外币**（原生价 → 美元 = ÷rate）。
         //   ⚠ 写成「1 外币 = rate USD」会把价格乘错好几个数量级（这条规矩踩过一次坑）。
@@ -2911,10 +2958,14 @@ class StepR(val v: Double?, val why: String) {
         //   屏上再也分不出它是不是刚拉的、留底里也再分不出折算用的是哪个汇率。
         //   屏上必须标注「非实时」（`fxText` / `staleNote`）；真实汇率一到，
         //   `rateOf` 下一次读就直接改用真值 —— 不需要任何「撤销标记」的时序配合。
-        private val FALLBACK = mapOf("KRW" to 1336.79)
+        private val FALLBACK = mapOf("KRW" to 1336.79, "CNY" to 6.6672, "HKD" to 7.8467)
 
-        /** 兜底值的日期标签（屏上注明用，用户一眼能看出这不是实时值）。 */
+        /** Default KRW fallback date; CNY/HKD use FALLBACK_DATE_BY_CURRENCY below. */
         const val FALLBACK_DATE = "2026-10-14"
+        private val FALLBACK_DATE_BY_CURRENCY = mapOf(
+            "KRW" to FALLBACK_DATE, "CNY" to "2026-11-18", "HKD" to "2026-11-18"
+        )
+        private fun fallbackDate(cur: String): String = FALLBACK_DATE_BY_CURRENCY[cur] ?: FALLBACK_DATE
 
         @Volatile var rates = HashMap<String, Double>()
         @Volatile var dateStr = ""
@@ -2924,14 +2975,12 @@ class StepR(val v: Double?, val why: String) {
         // 汇率异步到达回调(主线程重画说明行+图表);由MainActivity接线
         var onReady: (() -> Unit)? = null
 
-        // 币种按代码形状判断：6 位纯数字 = 韩股（KRW），其余一律美元。
-        // ⚠ 2026-11-03：港股（HKD）与 A 股（CNY）两条随市场下线删除 —— 没有这两个市场的
-        //   取数腿，就不会有这两个币种的价，留着映射只会把"不支持"伪装成一个已折算的值。
-        //   ⟹ 汇率层（FALLBACK / parse / ensure / 上游 URL）同步只保留 KRW。
-        fun curOf(sym: String): String {
-            val u = sym.trim().uppercase(Locale.US)
-            if (Regex("""^\d{6}$""").matches(u)) return "KRW"
-            return "USD"
+        // Currency follows the market classifier; unprefixed six-digit codes remain KRW/Korea.
+        fun curOf(sym: String): String = when (symType(sym)) {
+            "kr" -> "KRW"
+            "ashare" -> "CNY"
+            "hk" -> "HKD"
+            else -> "USD"
         }
 
         /** 内存/留底里的**真实**汇率（1 USD = X 外币）；三条来路全空时为 null（**不含兜底**）。 */
@@ -2959,12 +3008,11 @@ class StepR(val v: Double?, val why: String) {
         fun rateDate(): String = dateStr
 
         /**
-         * 目标价行尾注：**兜底** / 真实汇率**过期** 两种都如实标注，正常时返回空串（不新增文案）。
-         * 判据按**该品种自己的币种**走，不是全局一把梭：现役只有 KRW 会走汇率，
-         * 所以只有韩股那行可能写「兜底」。
+         * 判据按**该品种自己的币种**走，不是全局一把梭：现役 KRW/CNY/HKD 会走汇率，
+         * 所以韩股、A 股、港股都可能写「兜底」。
          */
         fun staleNote(cur: String): String = when {
-            isFallback(cur) -> "（兜底汇率 $FALLBACK_DATE，非实时）"
+            isFallback(cur) -> "（兜底汇率 ${fallbackDate(cur)}，非实时）"
             rateStale() -> "（旧汇率 $dateStr）"
             else -> ""
         }
@@ -2987,7 +3035,7 @@ class StepR(val v: Double?, val why: String) {
             if (cur == "USD") return "美元口径(该品种以美元报价)"
             val r = rateOf(cur)
             if (r == null || !(r > 0)) return "美元口径:暂时没取到 $cur 汇率,价格仍按原币显示"
-            if (isFallback(cur)) return "美元口径:1 USD = ${fmtRate(r)} $cur(兜底汇率 $FALLBACK_DATE,非实时)"
+            if (isFallback(cur)) return "美元口径:1 USD = ${fmtRate(r)} $cur(兜底汇率 ${fallbackDate(cur)},非实时)"
             return "美元口径:1 USD = ${fmtRate(r)} $cur(汇率 $dateStr)"
         }
 
@@ -3006,7 +3054,7 @@ class StepR(val v: Double?, val why: String) {
                     if (!s.isNullOrEmpty()) {
                         val j = JSONObject(s)
                         val m = HashMap<String, Double>()
-                        for (k in listOf("KRW")) {
+                        for (k in listOf("KRW", "CNY", "HKD")) {
                             val v = j.optDouble(k, 0.0)
                             if (v > 0) m[k] = v
                         }
@@ -3025,7 +3073,7 @@ class StepR(val v: Double?, val why: String) {
             //   无论 K 线取数是不是抢在汇率前面，`fxify()` 都不会再拿到 null。
             //   （同步装兜底的写法还要维护「哪些币种是兜底」的状态与撤销时序，
             //     派生写法没有那个时序可错。）
-            if (loaded && System.currentTimeMillis() - ts < TTL) return
+            if (loaded && rates.keys.containsAll(FALLBACK.keys) && System.currentTimeMillis() - ts < TTL) return
             if (inflight) return
             inflight = true
             Thread {
@@ -3063,7 +3111,7 @@ class StepR(val v: Double?, val why: String) {
             val j = JSONObject(s)
             val rr = j.optJSONObject("rates") ?: return Pair(emptyMap(), "")
             val m = mutableMapOf<String, Double>()
-            for (k in listOf("KRW")) {
+            for (k in listOf("KRW", "CNY", "HKD")) {
                 val v = rr.optDouble(k, 0.0)
                 if (v > 0) m[k] = v
             }
@@ -3075,7 +3123,7 @@ class StepR(val v: Double?, val why: String) {
             // 主源:frankfurter(ECB数据)
             try {
                 val r = parse(
-                    get("https://api.frankfurter.app/latest?from=USD&to=KRW",
+                    get("https://api.frankfurter.app/latest?from=USD&to=KRW,CNY,HKD",
                         "application/json", UA, 6000, ORIGIN), "")
                 if (r.first.isNotEmpty()) return r
             } catch (_: Exception) {
@@ -3113,8 +3161,7 @@ class StepR(val v: Double?, val why: String) {
         // 缓存仍存**已折算**的美元价 —— 这是安全的，因为缓存键 `MktCache.key` 里带了
         // `@FX.keyRate(sym)`，汇率变则键变，会重新抓新对象再折，不会返回过期值。
         //
-        // ⚠ 2026-10-15 t2：**false 这条分支现在只为「兜底表不认识的币种」而留**
-        //   （现役只有 KRW，由 `rateOf` 的兜底覆盖，不会再返回 null）。
+        // false is reserved for currencies absent from the fallback map; active KRW/CNY/HKD all have fallbacks.
         //   分支**不删**：它守的是「量纲不能错」这条规则本身，
         //   哪天多一个币种而兜底表没跟上，必须仍然是「不出图」而不是「拿原币当美元」。
         fun fxify(vs: List<VendorKs>, sym: String): Boolean {
@@ -3480,8 +3527,8 @@ class StepR(val v: Double?, val why: String) {
     fun readOnly(sym: String, tf: String): List<VendorKs> {
         val s0 = canonicalSym(sym)
         if (s0.isEmpty()) return emptyList()
-        // ⚠ 2026-11-03 t16（t4 的 R3）：已下线市场没有现役数据；旧留底（若有）也不许读，
-        //   否则自选行会拿港币原值当美元。
+        // Unsupported formats have no source; do not consume stale cache or saved bars for them.
+        // Valid A/H symbols are classified ashare/hk and continue through Tencent-backed acquisition.
         if (symType(s0) == "unsupported") return emptyList()
         val ck = MktCache.key(fetchSymOf(s0), tf, FETCH_N)
         MktCache.get(ck)?.let { if (it.isNotEmpty()) return it }
@@ -3499,9 +3546,9 @@ class StepR(val v: Double?, val why: String) {
         val s0 = canonicalSym(sym)
         if (s0.isEmpty()) return emptyList()
         val ty = symType(s0)
-        // ⚠ 2026-11-03 t16（t4 的 R3）：已下线市场**先于缓存/留底判定**就拒绝 ——
-        //   否则旧版本留下的港股 K 线会被当「有源数据」读出来（curOf 把 5 位代码视作 USD，
-        //   等于把港币价当美元显示）。不发请求、不折算、不返回数据。
+        // Unsupported code formats are rejected before cache/leave-behind lookup; supported markets continue below.
+        // This prevents invalid or retired codes from presenting stale bars as current market data.
+        // A/H now have explicit CNY/HKD conversion and a Tencent historical K-line leg.
         if (ty == "unsupported") throw Exception(unsupportedText(s0))
         // 取数符号与行情页同源（贵金属走 GC=F/SI=F），留底键也随之统一。
         val fs = fetchSymOf(s0)

@@ -2308,7 +2308,7 @@ private fun recLoad() {
     // 网格模式:3.7.2无独立控件,记录值回填到状态(重算时继续写回该品种的模式)
     private var gridMode = "geo"
 
-    // 品种归一化：大写 + 天然气别名收敛（港股/A股已下线，不再按市场补零/加前缀）
+    // Symbol normalization is uppercase + natural-gas alias; A/H transport normalization is in MktData.tencentSymbol.
     private fun normSym(s: String): String = MktData.canonicalSym(s)
 
     // 费率/维持保证金率:记录存小数(0.0005),输入框是百分数(0.05)→回填×100,8位小数去尾

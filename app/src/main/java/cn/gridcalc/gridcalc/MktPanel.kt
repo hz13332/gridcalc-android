@@ -999,7 +999,7 @@ fun setSym(s: String) {
             val seq = ++sugSeq
             val local = MktSuggest.local(q)
             showSug(local, seq)
-            // ⚠ 2026-11-03 t11（t3 finding 3）：已下线市场在本地/远端都必然空 ⟹ 下拉一藏就完事
+            // Valid A/H codes now have local candidates; only unsupported formats skip source lookup.
             //   的话用户只会以为"没反应"。直接在这一行说清「不支持…」，并且**不发远端请求**
             //   （MktSuggest.remote 对 unsupported 本来就是空，这里连调用都省掉）。
             if (MktData.symType(q) == "unsupported") {
@@ -1432,39 +1432,17 @@ private fun clearForNewSymbol() {
     /** 见上方三态说明。 */
     private var t2Stale = 0
 
-    /**
-     * 价格块右上那行的**唯一口径**：源名 + 「实时 / 收盘价」（t10 / 评审 N2）。
-     *
-     * @param q      **本轮那份报价快照**（`t2Snap`）。
-     * @param live   这一轮**有没有命中腿**（"真取到了数"）。
-     *
-     * ⚠⚠⚠ 2026-10-16 t12（评审 t5 的 **R5，回归**）**口径按市场分开** —— 这是本函数最容易改坏的地方：
-     *
-     *   · **Nasdaq（美股）**：`live` 只说明"那条腿回了数"，**不说明数据是哪一刻的** ——
-     *     美股 K 线来自 `historical`，它**只回已完成交易日** ⟹ 现价天生是 T-1 收盘。
-     *     ⟹ 必须看**快照** `q.realtime` 才配写「实时」（否则「收盘价 · Nasdaq · <日期>」）。
-     *   · **其余市场（港/韩/A股/币/贵金属/商品）**：它们是**盘中 / 24h** 源，腿回的就是当时的价，
-     *     **没有** `/info` 这种"另一个接口才给实时价"的问题；而 `LIVE` 的写者限定了
-     *     `symType=="stock"` ⟹ 这些品种的 `q` **恒为 null**。
-     *     ⟹ **命中腿即实时**（用户实报反例：BTCUSDT 屏上 `82,231.02 / -1392.57 (-1.67%)`
-     *       配着「收盘价 · Binance · 09/30」—— 币安 24h 源被写成了收盘价，还挂了个 09/30 的日期）。
-     *
-     * ⚠ t10 的 N2 修法把 `lq = t2Snap` 用到了**所有**品种上，于是非美股全被推去「收盘价」那一支 ——
-     *   那就是 R5 这条回归。现在只对 Nasdaq 走快照闸，其余走命中腿口径。
-     */
+    /** Price/status label follows the timestamp semantics of the provider data. */
     private fun t2QuoteLabel(vendor: String, q: MktData.LiveQuote?, live: Boolean): String {
+        // Tencent currently supplies historical qfq K-lines only; a successful fetch is not a live quote.
+        if (vendor == "Tencent") return "Tencent · K线"
         val isNq = vendor == "Nasdaq"
         if (isNq && q != null && q.realtime) {
-            // 带上**成交时刻**（`12:22 ET`）：命中缓存那一轮不发请求，报价是上一次取数当时的那批 ——
-            // 印出时刻，用户自己看得出它有多新（见 MktData.liveClock）。
             val ck = MktData.liveClock(q.tradeTs)
             return "实时 · " + vendor + (if (ck.isEmpty()) "" else " · " + ck)
         }
-        // 非 Nasdaq：命中腿就是当时的价（盘中/24h 源），照旧写「实时」
+        // Other current providers expose live/24h bars; retain their established hit-source label.
         if (!isNq && live) return "实时 · " + vendor
-        // ⚠ 退化时把日期补上（路线乙：必须带日期）。先认快照里的成交日；
-        //   没有快照（/info 压根没取到）就用**屏上这批 K 线末根的日期**（t2DataDate，数据里就有）；
-        //   连它都没有才不带日期 —— 宁可少说，不编。
         val d = if (isNq) q?.tradeDay?.takeIf { it.isNotEmpty() } ?: t2DataDate() else t2DataDate()
         return "收盘价 · " + vendor + (if (d.isEmpty()) "" else " · " + d)
     }
@@ -1550,21 +1528,22 @@ private fun clearForNewSymbol() {
      *   病根就在这里 —— 改前一行恒为 `源名 · N 秒前`，而 N 是 **legs 的取数时刻**：
      *   收盘后每刷新一次它都重新报「刚刚」，可屏上那个价是最近一个交易日的收盘价（不再变）。
      *   标签替数据说了"我很新"，正是本项目反复要消灭的那类谎。
-     *   ⟹ 股票（Nasdaq）：盘中写**成交时刻**（`12:22 ET`），收盘写**成交日 + 收盘**
-     *     （`11/04 收盘`）；非股票维持原样（盘中/24h 源，命中腿就是当时的价）。
+      *   ⟹ Tencent A/H：K 线日期不等于取数时刻；只标来源与 K 线日期，不冒充实时价。
+      *     其它已验证的盘中/24h源仍按原来的命中腿口径。
      */
-    private fun t2PriceLabel(vendor: String, legsAt: Long): String {
-        val q = t2Snap
-        if (vendor == "Nasdaq") {
-            if (q != null && q.realtime) {
-                val ck = MktData.liveClock(q.tradeTs)
-                return vendor + (if (ck.isEmpty()) "" else " · " + ck)
-            }
-            val d = q?.tradeDay?.takeIf { it.isNotEmpty() } ?: t2LastDailyDate().takeIf { it.isNotEmpty() } ?: t2DataDate()
-            return vendor + (if (d.isEmpty()) "" else " · " + d + " 收盘")
-        }
-        return t2AgeLabel(vendor, t118Ago(legsAt))
-    }
+     private fun t2PriceLabel(vendor: String, legsAt: Long): String {
+         val q = t2Snap
+         if (vendor == "Tencent") return "Tencent · K线"
+         if (vendor == "Nasdaq") {
+             if (q != null && q.realtime) {
+                 val ck = MktData.liveClock(q.tradeTs)
+                 return vendor + (if (ck.isEmpty()) "" else " · " + ck)
+             }
+             val d = q?.tradeDay?.takeIf { it.isNotEmpty() } ?: t2LastDailyDate().takeIf { it.isNotEmpty() } ?: t2DataDate()
+             return vendor + (if (d.isEmpty()) "" else " · " + d + " 收盘")
+         }
+         return t2AgeLabel(vendor, t118Ago(legsAt))
+     }
 
     private fun t2AgeLabel(vendor: String, age: String): String =
         if (age.isEmpty()) vendor else "$vendor · $age"
@@ -1764,7 +1743,7 @@ private fun clearForNewSymbol() {
     }
 
     /**
-     * 已下线市场（港股 00700 / A 股 sh688825）的**可见**提示。
+     * Unsupported code formats receive this **visible** message.
      *
      * 【为什么要单独一支】2026-11-03 t11（t3 实测）：取数入口虽然抛了 [MktData.unsupportedText]，
      *   但那条文案被 [mkStatus] 写进页底 `stateline` —— 它在布局里是 `gone`，
@@ -1867,12 +1846,8 @@ private fun clearForNewSymbol() {
         //   （`fresh()` 随时间变），会出现"价是实时价、标签写收盘价"的同屏不同源。
         val hitVendor = legs.firstOrNull { it.hit }?.let { MktData.vendorName(it.name) }
         val lq = t2Snap
-        // ⚠⚠⚠ 2026-10-16 t12（评审 t5 的 **R5，回归**）：`lq` 只喂给 **Nasdaq** 那一支。
-        //   `t2Snap` 只有美股会被填充（`LIVE` 的写者限 `symType=="stock"`），
-        //   港/韩/A股/币/贵金属/商品的快照**恒为 null** —— 而它们是**盘中 / 24h** 源，
-        //   命中腿回的就是当时的价。t10 把快照闸用到了所有品种上，于是币安 24h 源被写成
-        //   「收盘价 · Binance · 09/30」（用户实报反例），那就是这条回归。
-        //   ⟹ 口径按市场分开：**只有 Nasdaq 走快照闸**，其余「命中腿即实时」（见 [t2QuoteLabel]）。
+        // t2Snap only contains Nasdaq /info quotes. Tencent A/H contributes historical qfq bars,
+        // so its successful fetch must keep the close/date label and must not claim a live quote.
         srcName.text = when {
             // 有命中腿：按**命中的那条腿**报源名，再按该市场的口径定「实时 / 收盘价」
             hitVendor != null -> t2PriceLabel(hitVendor, legsAt)
@@ -1894,9 +1869,13 @@ private fun clearForNewSymbol() {
             }
         }
         // ⚠ 2026-10-27 文案里已经没有「实时」二字，颜色改按**数据是否真实时**判（判据与改前同源）：
-        //   非 Nasdaq 命中腿即实时；Nasdaq 只认快照 `realtime`（口径说明见 [t2QuoteLabel]）。
-        val liveNow = if (hitVendor != null && MktData.symType(curSym()) != "stock") true
-                      else lq?.realtime == true
+        // Nasdaq only uses an actual quote snapshot; Tencent A/H K-lines are not real-time quotes.
+        val liveNow = when (MktData.symType(curSym())) {
+            "stock" -> lq?.realtime == true
+            "ashare", "hk" -> false
+            else -> hitVendor != null
+        }
+
         srcName.setTextColor(act.attrColor(if (liveNow) "colorPrimary" else "colorFaint"))
         // ⚠ 2026-10-15 t6（评审 F2 的回归断言）：屏上价格与这份快照必须同源
         t2AssertSameSource()
@@ -2265,7 +2244,7 @@ private fun clearForNewSymbol() {
             "gold" -> "黄金 $su"
             "silver" -> "白银 $su"
             "kr" -> "韩股 $su"
-            // ⚠ 2026-11-03 港股/A股已下线：给**明确提示**（MktData.unsupportedText），不许冒充「美股」。
+            // Unsupported input formats use the central message; supported A/H codes have Tencent legs.
             "unsupported" -> MktData.unsupportedText(su)
             else -> "美股 $su"
         }
@@ -2309,7 +2288,7 @@ private fun clearForNewSymbol() {
         inFlightSeq = seq
         inFlightTf = tf
         inFlightN = curN()
-        // ⚠⚠ 2026-11-03 t11（t3 实测）：已下线市场必须**可见地说**，不能只说「未取到」。
+        // Unsupported formats must be visible, distinct from a provider/network failure.
         //   改前它走 loadStockParallel → fetchStocks 抛 unsupportedText → 被 mkStatus 写进
         //   页底 stateline —— 而 stateline 在布局里是 `gone`，屏上读不到（t3 的 dump 里只有
         //   `mkt_srcname=未取到`）。⟹ 这里**不走取数**，直接把文案写到全屏唯一可见的
@@ -2320,8 +2299,8 @@ private fun clearForNewSymbol() {
             return
         }
         // ⚠ 绝不落入下方商品兜底（ashare 漏分支是同类事故）。
-        // ⚠ 2026-11-03：这份白名单只剩「美股 / 韩股」两种 —— 已下线市场在上面就返回了。
-        if (type == "stock" || type == "kr") {
+        // Stock-like markets (US/KR/A/H) share the stock loader; do not fall through to commodity handling.
+        if (type == "stock" || type == "kr" || type == "ashare" || type == "hk") {
             loadStockParallel(su, fetchN, mkt, seq, forceRefresh)
             return
         }
@@ -2646,13 +2625,16 @@ private fun clearForNewSymbol() {
         // 是**给 AAPL 这一个例子画的**,被当成了通则(与今天前五个「骗人」同一形状)。
         // 硬性要求:拿不准就写市场类别,那才是诚实的。
         val ty = if (sym.isEmpty()) "" else MktData.symType(sym)
-        // 时区:只有美股用 GMT-4 的 marketPhase;亚洲市场不能拿美股时区冒充
-        // ⚠ 2026-11-03：港股/A股已下线 ⟹ 非美股的亚洲市场只剩韩股（KRW/KST）。
-        val isUs = ty != "crypto" && ty != "kr" && ty != "gold" &&
-            ty != "silver" && ty != "cmdty" && ty != "unsupported"
-        val phase = if (isUs) when (MktData.marketPhase()) {
-            "open" -> "开盘"; "pre" -> "盘前"; "post" -> "盘后"; else -> "收盘"
-        } else if (ty == "kr") t122Phase(ty) else "收盘"
+        // Only US has a verified live phase here; Korea uses KRX time, and A/H show market identity only.
+        val phase = when (ty) {
+            "stock" -> when (MktData.marketPhase()) {
+                "open" -> "开盘"; "pre" -> "盘前"; "post" -> "盘后"; else -> "收盘"
+            }
+            "kr" -> t122Phase(ty)
+            "ashare" -> "A股"
+            "hk" -> "港股"
+            else -> "收盘"
+        }
         // ⚠ 2026-10-02 用户裁定删掉行情页顶部的品种搜索框后，**品种代码原本只出现在那一处**，
         //   直接删掉会让「现在看的是哪个品种」在屏上消失。这里把代码补进价格块右上角，
         //   与现行稿一致：稿 v2.html:2117 逐字 `{shortSym(S_)}{…' · 行情中'}`，即 **代码 + 时段**。
@@ -2692,8 +2674,7 @@ private fun clearForNewSymbol() {
         //     日后若要恢复「收盘时点」，把 tz 表与本行一起捡回来，口径依据见上方 t291/t292 记录。
     }
 
-    /** t122:亚洲市场时点。**只剩韩股**（港股/A股已下线，2026-11-03）；
-     *  拿不准一律说「收盘」,**不编**。真正的开闭市状态应由交易所日历给,本轮不引入。 */
+    /** KRX approximate phase only; A/H show market identity until exchange calendars are verified. */
     private fun t122Phase(ty: String): String {
         val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("GMT+9"))
         val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)

@@ -43,32 +43,28 @@ object FavStore {
     private const val SORTKEY = "gc_favsort"
 
     /**
-     * 屏上显示的符号 = 规范化后的符号（港股/A股的取数前缀已随市场下线删除）。
-     * ⚠ 2026-11-03：原来这里会剥掉 A 股的 `sh`/`sz` 前缀、港股补零到 5 位 —— 两个市场都已下线，
-     *   这段分支一并删除，显示与内部符号从此完全一致。
+     * Screen symbols keep the canonical code; A-share exchange prefixes remain visible.
+     * HK numeric symbols keep their entered width, while Tencent padding is transport-only.
      */
     fun displaySym(s: String): String = MktData.canonicalSym(s)
 
     /**
      * 记录里的类型一律**按现役 symType 重算**（唯一真源）。
      *
-     * ⚠ 2026-11-03 t16（t4 的 R3）：旧版本给自选存过 `hk` / `ashare` 两种类型值。
-     *   港股 / A 股下线后 symType 不再产出它们，若原样保留：徽章会印出内部枚举名、
-     *   打开该行会被当成"有源品种"（5 位数字按 USD 显示、去折算、发请求）⟹ 可见缺陷。
-     *   ⟹ 载入/规整时统一重算：`hk`/`ashare` 这类旧值自然收敛成 `unsupported`，
-     *     徽章显示「不支持」，行内也不当有源品种处理。
+     * A/H types were stored by older versions and are active again after the Tencent source restore.
+     * Canonicalize against current symType so legacy and newly added favorites use the same market.
      */
     private fun normType(canonical: String, t: String): String {
         // 只归一**已知的旧值**与空值：其余类型原样保留（未来枚举/测试样例不受影响）。
-        if (t == "hk" || t == "ashare") return "unsupported"
+        if (t == "hk" || t == "ashare") return MktData.symType(canonical)
         if (t.isEmpty()) return MktData.symType(canonical)
         return t
     }
 
     fun tag(t: String): String = when (t) {
-        // 旧记录里可能还留着这两个值（载入时会被 [normType] 归一成 unsupported）；
-        // 万一走到这里，徽章也必须说「不支持」，不能把内部枚举名原样印上屏。
-        "hk", "ashare" -> "不支持"
+        // A/H are supported Tencent-backed markets; show localized badges rather than enum values.
+        "hk" -> "港股"
+        "ashare" -> "A股"
         "crypto" -> "币"
         // ⚠ t8 照稿 A1②：这里喂的是**徽章**，稿的徽章用词是「贵金」。
         //   稿 v2.html:133 `{sym:'XAUUSD', badge:'贵金', …}` 逐字；
@@ -78,8 +74,7 @@ object FavStore {
         "stock" -> "美股"
         "cmdty" -> "商品"
         "kr" -> "韩股"
-        // ⚠ 2026-11-03：`ashare` / `hk` 两个徽章随市场下线删除；已下线市场由 symType 返回
-        //   "unsupported"，这里给「不支持」而不是把内部枚举名原样印到屏上。
+        // Unknown unsupported formats use the explicit "不支持" badge.
         "unsupported" -> "不支持"
         else -> t
     }
@@ -1719,7 +1714,7 @@ class FavPanel(
         }
         fsub.addView(bd)
         val codeTv = TextView(act).apply {
-            // 2026-11-03：港股/A股下线后没有"取数前缀"要剥，代码就是规范化符号本身。
+            // A-share exchange prefix stays visible; HK padding is only applied in Tencent transport symbols.
             setTextColor(act.attrColor("colorSub"))       // 稿 --ink2
             textSize = TS(R.dimen.fs_note)
             maxLines = 1
@@ -2585,9 +2580,8 @@ class FavPanel(
         //   ⚠ 「点＋后原地转已加入」不受影响：它靠 `addedSinceOpen`（上面 `mineForRank` 扣的就是它）
         //     区分 ADDED 与 IN_LIST，刚加的那行仍在 show 里、行态 = ADDED。
         // ① 无匹配：两行诚实空态（不放「直接添加」死行）。
-        //   ⚠ 2026-11-03 t11：已下线市场（港股 00700 / A股 sh688825）**不许落到通用「无匹配」**——
-        //     那不是"没搜到"，是"这个市场不支持"，两种语义混在一句里用户只会反复换写法试。
-        //     文案唯一来源仍是 MktData.unsupportedText。
+         // Unsupported formats retain a distinct error from a valid code with no local name match.
+         // A/H symbols are recognized locally and use the Tencent source; they do not reach this branch.
         if (show.isEmpty()) {
             val unsupported = MktData.symType(q) == "unsupported"
             resultsBox.addView(LinearLayout(act).apply {
@@ -2601,7 +2595,7 @@ class FavPanel(
                 })
                 addView(TextView(act).apply {
                     // 举例码用**目录里真实存在**的普通股（AAPL/TSLA），不再用设计稿占位 PL00Y。
-                    text = if (unsupported) "港股与 A 股已下线；可搜 AAPL / TSLA / 000660 / BTCUSDT"
+                     text = if (unsupported) "该代码格式暂不支持；可搜 AAPL / TSLA / 000660 / BTCUSDT"
                            else "检查代码或中文名，或试试 AAPL / TSLA / PYPL"
                     textSize = TS(R.dimen.fs_note)
                     setTextColor(act.attrColor("colorFaint"))

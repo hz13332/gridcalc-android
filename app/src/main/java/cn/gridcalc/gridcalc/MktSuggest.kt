@@ -37,13 +37,18 @@ object MktSuggest {
 
     // ---------- ① 本地即时（零网络） ----------
 
-    /** 联想框的即时结果：只查内置离线名表（美股目录 + 非美股名表），命不中就等远端那一跳。 */
+    /** Local results use offline names plus direct, syntactically valid A/H codes. */
     fun local(q: String): List<SugItem> = sortTop(favLocal(q))
 
-    /** 自选搜索框的即时结果（同源、不截 6 条；最终排序与条数由 [rankFav] 管）。 */
+    /** Self-watch search: A/H code entry is local-only; there is no remote symbol-directory request. */
     fun favLocal(q: String): List<SugItem> {
         val query = queryOf(q)
         if (query.isEmpty()) return emptyList()
+        val type = MktData.symType(query)
+        if (type == "ashare" || type == "hk") {
+            val label = if (type == "ashare") "A股" else "港股"
+            return listOf(SugItem(MktData.canonicalSym(query), label, true))
+        }
         return UsNames.search(query, 12)
     }
 
@@ -70,12 +75,8 @@ object MktSuggest {
     // ---------- ② 远端（美股 / 加密二选一，一次搜索只打一家） ----------
 
     /**
-     * 远端补充（**后台线程**调用）：按输入形态二选一 —— 币对走币安目录，其余走 Nasdaq。
-     *
-     * ⚠ 三条短路，都是"别白打接口"（用户硬约束：「抓取行情信息不要频繁打，不要被限流」）：
-     *   · 已下线市场（港股 00700 / A 股 sh688825）：直接空，不去问 Nasdaq 一个恒空的串；
-     *   · 纯中文输入：中文名是**本地目录**的职责，英文接口对它必然零命中；
-     *   · 空输入。
+     * Remote lookup is reserved for US/crypto directories. Valid A/H codes are surfaced locally,
+     * then their chart data is fetched from Tencent; do not query Nasdaq for them.
      */
     fun remote(q: String): List<SugItem> {
         val query = queryOf(q)
@@ -92,21 +93,18 @@ object MktSuggest {
     /**
      * 这次输入需不需要打远端、打哪家。
      *
-     * ⚠ 2026-11-03 t16（t4 的 R5）：改前是「非加密即 Nasdaq」——6 位韩股代码、XAUUSD、
-     *   商品 `*00Y` 都会去打一次 Nasdaq slookup，而 Nasdaq 对这些形态**结构上恒空**
-     *   （`NASDAQ_SYMBOL` 也挡掉了 `*00Y`），纯属白打（用户硬约束：不要频繁打接口）。
-     *   ⟹ 现在：
-     *     · 加密 → 币安目录（唯一加密源）；
-     *     · 韩股 / 金银 / 商品 → **NONE**（本地 names_extra 已覆盖显示名，不需要远端）；
-     *     · 已下线市场（港股/A股）→ NONE；
-     *     · 纯中文输入 → NONE（中文名是本地表的职责，英文接口必然零命中）；
-     *     · 其余（美股代码/英文名）→ Nasdaq。
+     *   ⟹ current routing:
+     *     · crypto → Binance directory;
+     *     · Korea / metals / commodities → NONE (offline names are sufficient);
+     *     · A/H direct codes → NONE (local code candidate; Tencent is a quote source, not a search directory);
+     *     · Chinese input → NONE;
+     *     · remaining US symbols/names → Nasdaq.
      */
     internal fun remoteTarget(raw: String): RemoteTarget {
         val query = queryOf(raw)
         if (query.isEmpty()) return RemoteTarget.NONE
         return when (MktData.symType(query)) {
-            "unsupported" -> RemoteTarget.NONE
+            "unsupported", "ashare", "hk" -> RemoteTarget.NONE
             "crypto" -> RemoteTarget.BN
             "kr", "gold", "silver", "cmdty" -> RemoteTarget.NONE
             else -> if (query.none { it.code in 0x20..0x7E }) RemoteTarget.NONE

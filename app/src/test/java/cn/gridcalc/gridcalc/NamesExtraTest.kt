@@ -10,7 +10,7 @@ import org.junit.Test
  * 非美股中文名离线表（`res/raw/names_extra.tsv`）的行为。
  *
  * ⚠ 2026-11-03 用户口径「中文名提前汉化，存在程序里面」：这张表是**只读资产**，
- *   覆盖加密/大宗/金银/韩股（美股中文名归 us_dir.tsv）；运行时零网络、只用于显示名与按名检索。
+ *   covers crypto/commodities/metals/Korea; A/H accept direct codes without requiring a name-directory row.
  */
 class NamesExtraTest {
 
@@ -31,7 +31,7 @@ class NamesExtraTest {
         val lines = String(data, Charsets.UTF_8).split('\n').filter { it.isNotEmpty() }
         assertTrue("行数过少: ${lines.size}", lines.size >= 25)
         var prev = ""
-        val allowed = setOf("crypto", "cmdty", "gold", "silver", "kr")
+        val allowed = setOf("crypto", "cmdty", "gold", "silver", "kr", "ashare", "hk")
         val syms = HashSet<String>()
         for (ln in lines) {
             val parts = ln.split('\t')
@@ -43,7 +43,7 @@ class NamesExtraTest {
             assertTrue("品种类型不该收录: $sym(${MktData.symType(sym)})",
                 MktData.symType(sym) in allowed)
         }
-        // 已下线市场与美股都不该进**这张表**（美股中文名由 us_dir.tsv 负责）。
+        // Direct A/H codes need not be duplicated in this offline display-name table.
         for (bad in listOf("00700", "688825", "TLT", "AAPL")) {
             assertFalse("names_extra 不该收录: $bad", bad in syms)
         }

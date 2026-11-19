@@ -344,8 +344,8 @@ object FavDist {
         forceRecompute: Boolean = false, skip: Boolean = SupSkip.current(s)
     ): DistR {
         if (!forceRecompute) cached(s, tf, n, skip)?.let { return it }
-        // ⚠ 2026-11-03 t16（t4 的 R3）：已下线市场（旧收藏里的港股/A股）不当有源品种：
-        //   不读旧批次、不折算、不算支撑，行内直接说「—不支持」（徽章另显示「不支持」）。
+        // Unsupported code formats (not valid Tencent-backed A/H codes) are not treated as sourced favorites:
+        // do not read stale bars or compute support; preserve the explicit unsupported badge/state.
         if (MktData.symType(s) == "unsupported") {
             val bad = DistR(false, why = "—不支持")
             synchronized(this) { cache[k] = Pair(System.currentTimeMillis(), bad) }

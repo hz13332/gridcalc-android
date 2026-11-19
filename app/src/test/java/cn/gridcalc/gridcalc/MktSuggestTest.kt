@@ -11,7 +11,7 @@ import org.junit.Test
  *
  * 2026-11-03 用户裁定后的链路只剩三条：内置离线目录（UsNames）+ Nasdaq slookup（美股）+
  * 币安 exchangeInfo（加密），**美股与加密二选一、绝不并联**，也没有任何兜底链。
- * 这里断言的就是这三条 + 已下线市场（港股/A股）的明确判负 + **远端召回的目录准入**。
+ * Tests cover the three directory paths, local-only A/H code entry, and Nasdaq directory admission.
  *
  * ⚠ 2026-11-03 t11（t3 实测回归）：Nasdaq slookup 会返回 ETF（SPY/TLT/QQQ…）与优先股
  *   （JPM.PRC/.PRA），它们曾被直接并入候选 ⟹ 用户能搜到、还能加自选。
@@ -75,15 +75,14 @@ class MktSuggestTest {
     }
 
     @Test
-    fun droppedMarketIsNeverGivenASourceFallback() {
-        // 港股 00700 / A股 sh688825 已下线：判成 unsupported，**不再产出任何候选**，
-        // 也不会去打一次恒空的 Nasdaq（remote 对 unsupported 直接短路）。
-        assertEquals("unsupported", MktData.symType("00700"))
-        assertEquals("unsupported", MktData.symType("sh688825"))
+    fun tencentMarketsAreLocallyAddableWithoutSearchFallback() {
+        assertEquals("hk", MktData.symType("00700"))
+        assertEquals("ashare", MktData.symType("sh688825"))
+        assertEquals("kr", MktData.symType("000660"))
         assertTrue(MktSuggest.remote("00700").isEmpty())
         assertTrue(MktSuggest.remote("sh688825").isEmpty())
-        assertTrue(MktData.unsupportedText("00700").contains("港股"))
-        assertTrue(MktData.unsupportedText("sh688825").contains("A 股"))
+        assertEquals("港股", MktSuggest.favLocal("00700").single().tag)
+        assertEquals("A股", MktSuggest.favLocal("sh688825").single().tag)
     }
 
     @Test
@@ -187,19 +186,16 @@ class MktSuggestTest {
     }
 
     @Test
-    fun legacyFavoriteTypesAreNormalisedToUnsupported() {
-        // ⚠ t4 的 R3：旧版本给自选存过 hk / ashare。载入时必须按现役 symType 归一成 unsupported，
-        //   否则徽章印内部枚举名、行内还把它当有源品种（折算/显示 USD）。
+    fun legacyFavoriteAHTypesAreRestoredFromSymbol() {
         val out = FavStore.canonicalItems(
             listOf(FavItem("00700", "hk"), FavItem("sh688825", "ashare"), FavItem("STX", "stock"))
         )
         assertEquals(3, out.size)
-        assertEquals(FavItem("00700", "unsupported"), out[0])
-        assertEquals(FavItem("SH688825", "unsupported"), out[1])
+        assertEquals(FavItem("00700", "hk"), out[0])
+        assertEquals(FavItem("SH688825", "ashare"), out[1])
         assertEquals(FavItem("STX", "stock"), out[2])
-        // 徽章：旧值兜底也必须说「不支持」，不能把 "hk" 原样印上屏。
-        assertEquals("不支持", FavStore.tag("hk"))
-        assertEquals("不支持", FavStore.tag("ashare"))
+        assertEquals("港股", FavStore.tag("hk"))
+        assertEquals("A股", FavStore.tag("ashare"))
         assertEquals("不支持", FavStore.tag("unsupported"))
     }
 }
