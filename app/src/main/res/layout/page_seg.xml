@@ -52,7 +52,6 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/space_1"
                 android:id="@+id/seg_subtitle"
-                android:text="区间内自动拆成多笔限价买单，各笔数量按下方分配方式拆分"
                 android:textColor="?attr/colorFaint"
                 android:textSize="@dimen/fs_note" />
 

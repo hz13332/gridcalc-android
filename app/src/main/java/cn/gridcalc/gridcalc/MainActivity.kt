@@ -958,9 +958,6 @@ private fun autoGridN(pl: Double, ph: Double): Int? {
             subtitle.text = (if (sym.isEmpty())
                 "未绑定品种 · 行情页选一个品种后，本页参数会记到它名下"
             else "品种 " + sym + " · 本页参数按品种分别保存") +
-                "\n区间内自动拆成多笔限价" +
-                (if (side == SegSide.LONG) "买单" else "卖单") +
-                "，各笔数量按下方分配方式拆分" +
                 (if (side == SegSide.SHORT) "\n做空暂不联动行情价格，区间请手动填写" else "")
         }
         segSymLabel(boundSym)
@@ -1280,9 +1277,8 @@ private fun autoGridN(pl: Double, ph: Double): Int? {
                     stats.visibility = View.GONE
                     head.visibility = View.GONE
                     hint.visibility = View.GONE
-                    sum.text = "该品种还没有分段参数：填好五格点「做多」或「做空」" +
-                        (if (side == SegSide.LONG) "，或在行情页选它点「确认」自动带入下限" else "")
-                    sum.visibility = View.VISIBLE
+                    // 空态不再提示文案（用户裁定：这行小字太丑，取消）；五格输入本身就是引导。
+                    sum.visibility = View.GONE
                 }
                 else -> build()
             }
