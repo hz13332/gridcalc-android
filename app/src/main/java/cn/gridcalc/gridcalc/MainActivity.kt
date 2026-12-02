@@ -956,8 +956,8 @@ private fun autoGridN(pl: Double, ph: Double): Int? {
         /** 副标题第一行写清本页数据属于哪个品种：换品种会整份换参数，不写出来就像「数据凭空变了」。 */
         fun segSymLabel(sym: String) {
             subtitle.text = (if (sym.isEmpty())
-                "未绑定品种"
-            else "品种 " + sym) +
+                "未绑定"
+            else sym) +
                 (if (side == SegSide.SHORT) "\n做空暂不联动行情价格，区间请手动填写" else "")
         }
         segSymLabel(boundSym)
