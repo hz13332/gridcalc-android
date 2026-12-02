@@ -1,0 +1,632 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 分段吸筹页（二级页 · v0 原型）。入口卡页下线 ⟹ 本站就是计算 Tab 的根页（点计算直达本页）；卡面内容与旧 page_calc.xml 那张卡逐字相同（同一批 id），只是从「网格页末尾一张卡」升级成「独占一页」。 本页无稿（参考图是别家 App 的说明页）⟹ 视觉全部复用既有件与 token，档位只用 4 / 8 / 12 / 16 与 11 / 12 / 16sp，不新建 drawable。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <ScrollView
+        android:id="@+id/seg_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:orientation="vertical"
+            android:paddingTop="@dimen/space_1"
+            android:paddingBottom="@dimen/space_2">
+
+
+
+                分段吸筹（v0 原型）：规则取自参考图「分段订单」说明页 —— 价格区间内自动拆多笔限价单、单独下单；四档分配 = 固定 / 递增 / 递减 / 随机。
+        <!-- ⚠ 本卡是独立小工具，不参与上面网格那套计算（不读 inp[]、不触发 onCalc）。 五格输入 + 整份方案快照按品种存 SP（seg_<格>_<品种> / seg_mode_<品种> / seg_snap_<品种>；唯一所有者 SegStore，旧全局键一次性迁移）：进页先回填、能对上快照就原样重放。 -->
+        视觉全部复用既有件：卡 = Widget.GridCalc.Card；行面 = calc_tile_bg；输入 = calc_input_bg；轨道 = seg_frame + seg_sel / seg_unsel；主按钮 = btn_primary + colorOnPrimary。档位只用 4 / 8 / 12 / 16 与 11 / 12 / 16sp。
+        <LinearLayout
+            android:id="@+id/calc_seg_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            style="@style/Widget.GridCalc.Card"
+            android:layout_marginStart="@dimen/space_2"
+            android:layout_marginTop="@dimen/space_2"
+            android:layout_marginEnd="@dimen/space_2"
+            android:orientation="vertical"
+            android:padding="@dimen/space_2">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="分段吸筹"
+                android:textColor="?attr/colorInk"
+                android:textSize="@dimen/fs_title"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_1"
+                android:id="@+id/seg_subtitle"
+                android:text="区间内自动拆成多笔限价买单，各笔数量按下方分配方式拆分"
+                android:textColor="?attr/colorFaint"
+                android:textSize="@dimen/fs_note" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/calc_tile_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/space_3"
+                android:paddingEnd="@dimen/space_3">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="区间上限"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+
+                <EditText
+                    android:id="@+id/seg_hi"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/calc_input_bg"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="right|center_vertical"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="numberDecimal"
+                    android:singleLine="true"
+                    android:text="352.11"
+                    android:textColor="?attr/colorInk"
+                    android:textColorHint="?attr/colorFaint"
+                    android:textSize="@dimen/fs_title"
+                    android:typeface="monospace" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:text="USD"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/calc_tile_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/space_3"
+                android:paddingEnd="@dimen/space_3">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="区间下限"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+
+                <EditText
+                    android:id="@+id/seg_lo"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/calc_input_bg"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="right|center_vertical"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="numberDecimal"
+                    android:singleLine="true"
+                    android:text="272.85"
+                    android:textColor="?attr/colorInk"
+                    android:textColorHint="?attr/colorFaint"
+                    android:textSize="@dimen/fs_title"
+                    android:typeface="monospace" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:text="USD"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/calc_tile_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/space_3"
+                android:paddingEnd="@dimen/space_3">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="订单笔数"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+
+                <EditText
+                    android:id="@+id/seg_n"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/calc_input_bg"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="right|center_vertical"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="number"
+                    android:singleLine="true"
+                    android:text="5"
+                    android:textColor="?attr/colorInk"
+                    android:textColorHint="?attr/colorFaint"
+                    android:textSize="@dimen/fs_title"
+                    android:typeface="monospace" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:text="笔"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/calc_tile_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/space_3"
+                android:paddingEnd="@dimen/space_3">
+
+                <TextView
+                    android:id="@+id/seg_total_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="规模"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+
+                <EditText
+                    android:id="@+id/seg_total"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/calc_input_bg"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="right|center_vertical"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="numberDecimal"
+                    android:singleLine="true"
+                    android:text="1.00"
+                    android:textColor="?attr/colorInk"
+                    android:textColorHint="?attr/colorFaint"
+                    android:textSize="@dimen/fs_title"
+                    android:typeface="monospace" />
+
+                <TextView
+                    android:id="@+id/seg_total_unit"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:text="个"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+            </LinearLayout>
+
+                        <!-- 杠杆倍率：保证金由规模自动算出，杠杆放大的是名义价值 —— 每笔金额分的是名义价值。 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="@drawable/calc_tile_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="@dimen/space_3"
+                android:paddingEnd="@dimen/space_3">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="杠杆倍率"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+
+                <EditText
+                    android:id="@+id/seg_lev"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/calc_input_bg"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="right|center_vertical"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="numberDecimal"
+                    android:singleLine="true"
+                    android:text="10"
+                    android:textColor="?attr/colorInk"
+                    android:textColorHint="?attr/colorFaint"
+                    android:textSize="@dimen/fs_title"
+                    android:typeface="monospace" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:text="×"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+            </LinearLayout>
+
+
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:text="分配方式"
+                android:textColor="?attr/colorFaint"
+                android:textSize="@dimen/fs_note" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="36dp"
+                android:layout_marginTop="@dimen/space_1"
+                android:background="@drawable/seg_frame"
+                android:clipToOutline="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="@dimen/space_1">
+
+                <TextView
+                    android:id="@+id/seg_mode_0"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/seg_unsel"
+                    android:gravity="center"
+                    android:text="固定"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+
+                <TextView
+                    android:id="@+id/seg_mode_1"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:layout_weight="1"
+                    android:background="@drawable/seg_sel"
+                    android:gravity="center"
+                    android:text="递增"
+                    android:textColor="?attr/colorInk"
+                    android:textSize="@dimen/fs_note" />
+
+                <TextView
+                    android:id="@+id/seg_mode_2"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:layout_weight="1"
+                    android:background="@drawable/seg_unsel"
+                    android:gravity="center"
+                    android:text="递减"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+
+                <TextView
+                    android:id="@+id/seg_mode_3"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="@dimen/space_1"
+                    android:layout_weight="1"
+                    android:background="@drawable/seg_unsel"
+                    android:gravity="center"
+                    android:text="随机"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_note" />
+            </LinearLayout>
+
+                        <!-- 「递增 / 递减」相对什么递增从字面看不出来 ⟹ 药丸下用人话说明当前档怎么分钱；文案在 bindSegRush 的 paint() 里按档位刷，XML 只留空壳。 -->
+            <TextView
+                android:id="@+id/seg_mode_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:text=""
+                android:textColor="?attr/colorFaint"
+                android:textSize="@dimen/fs_note" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/seg_go_long"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/btn_primary"
+                    android:clipToOutline="true"
+                    android:elevation="0dp"
+                    android:stateListAnimator="@null"
+                    android:text="做多"
+                    android:textColor="?attr/colorOnPrimary"
+                    android:textSize="@dimen/fs_title"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/seg_go_short"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="@dimen/space_2"
+                    android:layout_weight="1"
+                    android:background="@drawable/btn_primary"
+                    android:clipToOutline="true"
+                    android:elevation="0dp"
+                    android:stateListAnimator="@null"
+                    android:text="做空"
+                    android:textColor="?attr/colorOnPrimary"
+                    android:textSize="@dimen/fs_title"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+                        <!-- 生成分段的即时反馈：紧贴按钮、红色，并由代码滚进视口 —— 点一下必有一处可见的变化（否则非法输入时屏幕上什么都看不见，用户只能判断成「按钮坏了」）。 -->
+            <TextView
+                android:id="@+id/seg_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:drawableStart="@drawable/calc_err_mark"
+                android:drawablePadding="@dimen/space_2"
+                android:gravity="center_vertical"
+                android:textColor="?attr/colorRed"
+                android:textSize="@dimen/fs_label"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+                        <!-- 四格 2×2 两行（四等分一排放不下）：保证金 / 名义价值 / 总数量 / 强平价；数字去掉千分位逗号。 -->
+            <LinearLayout
+                android:id="@+id/seg_stats"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:layout_marginEnd="@dimen/space_2">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="保证金"
+                            android:textColor="?attr/colorFaint"
+                            android:textSize="@dimen/fs_micro" />
+
+                        <TextView
+                            android:id="@+id/seg_stat_margin"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="@dimen/space_1"
+                            android:fontFeatureSettings="tnum"
+                            android:maxLines="1"
+                            android:autoSizeTextType="uniform"
+                            android:autoSizeMinTextSize="@dimen/fs_note"
+                            android:autoSizeMaxTextSize="@dimen/fs_title"
+                            android:text="—"
+                            android:textColor="?attr/colorInk"
+                            android:textSize="@dimen/fs_title"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:layout_marginStart="@dimen/space_2">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="名义价值"
+                            android:textColor="?attr/colorFaint"
+                            android:textSize="@dimen/fs_micro" />
+
+                        <TextView
+                            android:id="@+id/seg_stat_notional"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="@dimen/space_1"
+                            android:fontFeatureSettings="tnum"
+                            android:maxLines="1"
+                            android:autoSizeTextType="uniform"
+                            android:autoSizeMinTextSize="@dimen/fs_note"
+                            android:autoSizeMaxTextSize="@dimen/fs_title"
+                            android:text="—"
+                            android:textColor="?attr/colorInk"
+                            android:textSize="@dimen/fs_title"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_3"
+                    android:orientation="horizontal">
+
+                                        <!-- 均价已由上方四格里的名义价值承担，这里只留总数量。 -->
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:layout_marginEnd="@dimen/space_2">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="总数量"
+                            android:textColor="?attr/colorFaint"
+                            android:textSize="@dimen/fs_micro" />
+
+                        <TextView
+                            android:id="@+id/seg_stat_qty"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="@dimen/space_1"
+                            android:fontFeatureSettings="tnum"
+                            android:maxLines="1"
+                            android:autoSizeTextType="uniform"
+                            android:autoSizeMinTextSize="@dimen/fs_note"
+                            android:autoSizeMaxTextSize="@dimen/fs_title"
+                            android:text="—"
+                            android:textColor="?attr/colorInk"
+                            android:textSize="@dimen/fs_title"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:layout_marginStart="@dimen/space_2">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="强平价"
+                            android:textColor="?attr/colorFaint"
+                            android:textSize="@dimen/fs_micro" />
+
+                        <TextView
+                            android:id="@+id/seg_stat_liq"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="@dimen/space_1"
+                            android:fontFeatureSettings="tnum"
+                            android:maxLines="1"
+                            android:autoSizeTextType="uniform"
+                            android:autoSizeMinTextSize="@dimen/fs_note"
+                            android:autoSizeMaxTextSize="@dimen/fs_title"
+                            android:text="—"
+                            android:textColor="?attr/colorInk"
+                            android:textSize="@dimen/fs_title"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/seg_sum"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_2"
+                android:text=""
+                android:textColor="?attr/colorSub"
+                android:textSize="@dimen/fs_note"
+                android:visibility="gone" />
+
+            <!-- 表头 + 分隔线装进容器 seg_head：出错时整块收掉，
+                 否则下面会留一排没有数据的「笔/限价/金额/数量」，看着像表格坏了。 -->
+            <LinearLayout
+                android:id="@+id/seg_head"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_3"
+                android:orientation="vertical">
+
+            <!-- 表头：# / 限价 / 金额 / 数量。权重与代码里 segRow 的 0.5 / 1.4 / 1.2 / 1.4 逐格对应。 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="0.5"
+                    android:text="笔"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_micro" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.4"
+                    android:gravity="end"
+                    android:text="限价"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_micro" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.2"
+                    android:gravity="end"
+                    android:text="金额"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_micro" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.4"
+                    android:gravity="end"
+                    android:text="数量"
+                    android:textColor="?attr/colorFaint"
+                    android:textSize="@dimen/fs_micro" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="@dimen/space_2"
+                android:background="?attr/colorBorder" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/seg_rows"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

@@ -10,15 +10,8 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * 2026-11-06 美股「报价 vs 历史批次」日期一致性（纯 JVM，不依赖网络 / Android）。
- *
- * 实报：NVDA 历史批次末根 2026-11-05 close 181.60，`/info` 却是 `Nov 4, 2026` 的
- * lastSalePrice 200.13；旧逻辑把 11/04 报价当成本屏价，造成「价格/标签更新、K 线不更新」。
- *
- * 口径：
- *  - `LastDaily` = 历史批次实际覆盖到的最新日线（t / close / prevClose）；
- *  - `LiveQuote.tradeDateMs()` 解析 `lastTradeTimestamp` 的成交日（美东）；
- *  - `olderThanBatch(batchT)` 只判「报价日 < 批次日」；无 LastDaily 时回退旧行为（不拒收）。
+ * 美股「报价 vs 历史批次」日期一致性：报价日早于批次日即拒收，否则会出现「价格/标签更新、K 线不更新」。
+ * olderThanBatch 只判「报价日 < 批次日」；无 LastDaily 时回退旧行为（不拒收）。
  */
 class LiveQuoteBatchTest {
 
@@ -54,7 +47,6 @@ class LiveQuoteBatchTest {
     fun sameDayQuoteIsNotOlder() {
         val batch = utcDay("11/05/2026")
         assertTrue(!quote("Nov 5, 2026 9:31 AM ET", "11/05").olderThanBatch(batch))
-        // 报价比批次更新（盘中/次日）也不拒。
         assertTrue(!quote("Nov 6, 2026 9:31 AM ET", "11/06").olderThanBatch(batch))
     }
 
@@ -78,7 +70,7 @@ class LiveQuoteBatchTest {
 
     @Test
     fun withoutLastDailyKeepsLegacyAccept() {
-        // 没有历史日线（尚未取到）时保持旧行为：接受报价，不因日期拒收。
+        // 没有历史日线时保持旧行为：不因日期拒收。
         val sym = "ZZTEST_NO_BATCH"
         assertNull(MktData.lastDailyOf(sym))
         val old = quote("Nov 4, 2026 4:00 PM ET", "11/04")
@@ -96,14 +88,13 @@ class LiveQuoteBatchTest {
         assertEquals(181.60, d.close, 1e-9)
         assertEquals(200.13, d.prevClose, 1e-9)
         assertEquals("日线批次取数时刻", 12345L, d.at)
-        // 日涨跌按 LastDaily 口径：181.60 − 200.13 = −18.53（-9.26%），不是月线开收。
         assertEquals(-18.53, d.close - d.prevClose, 1e-9)
         assertEquals(-9.26, (d.close - d.prevClose) / d.prevClose * 100.0, 0.01)
     }
 
     @Test
     fun cacheOlderThanDailyRule() {
-        // 2026-11-06：缓存命中后的唯一刷新判据 —— 日线批次比缓存新才补一次，否则零 K 线请求。
+        // 缓存命中后的唯一刷新判据：日线批次比缓存新才补一次，否则零 K 线请求。
         assertTrue("日线批次更新 → 需要刷新", MktData.cacheOlderThanDaily(200L, 100L))
         assertTrue(!MktData.cacheOlderThanDaily(100L, 100L))
         assertTrue(!MktData.cacheOlderThanDaily(100L, 200L))

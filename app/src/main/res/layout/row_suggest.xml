@@ -1,9 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- t423:原 L15 是 textSize="14.3sp"、L23 是 "11sp"。
-     稿 L96-97 逐字:「字号:全 App 只有这 4 档,相邻差 ≥3sp,最小 12sp。
-     不允许在组件里写字面字号,只能引用 T。」—— 15 不在四档里, 11 低于下限。
-     ⚠ 本布局全仓零引用(从不 inflate), 所以这条改的是「它违反硬规矩」,
-       不是观感。刻意不删文件: 万一有人要复活它, 删掉等于替他做了决定。 -->
+<!-- t423:原 L15 是 textSize="14.3sp"、L23 是 "11sp"。 稿 L96-9 逐字:「字号:全 App 只有这 4 档,相邻差 ≥3sp,最小 12sp。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="48dp"

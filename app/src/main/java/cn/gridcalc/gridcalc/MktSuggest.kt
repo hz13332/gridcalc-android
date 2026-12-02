@@ -1,53 +1,45 @@
 package cn.gridcalc.gridcalc
 
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 // ---------- 品种联想 · 数据层 ----------
-//
-// ⚠ 2026-11-03 用户裁定「行情数据源收敛为一家，其他源全部去掉，不留遗留」
-//   +「中文名的问题，你提前汉化，存在程序里面就可以了」。
-//
-// 【现在只剩这套链路】一次搜索**远端请求 ≤2**（实际 ≤1），且**美股与加密二选一、绝不并联**：
-//   ① 本地（零网络）：[UsNames] 读 res/raw 里的**两份离线资产** ——
-//      · `us_dir.tsv`：美股普通股目录（代码 ↔ 中文名/英文名，Nasdaq screener 单源）；
-//      · `names_extra.tsv`：非美股中文名（加密/大宗/金银/韩股）—— 只提供显示名与按名检索，
-//        **不是目录、不提供代码来源**（那些品种的代码仍由用户输入/官方目录给）。
-//   ② 远端，按输入形态二选一：
-//      · 美股 —— Nasdaq 官方 `autocomplete/slookup`（按代码/英文名；与 K 线同域名同网络层）
-//      · 加密 —— 币安 `exchangeInfo`（全币对目录；与 K 线同域名 data-api.binance.vision）
-//   ⚠ **没有兜底链**：本地没命中且远端没命中就是「无匹配」，不再有第二条源来"再试一次"。
-//     （用户对"多源"的立场已多次明确：宁可如实说没有，也不换源拼数。）
-//   ⚠ 非美股中文名表**不增加任何远端请求**：它只参与本地命中与显示，远端那一跳没变。
-//   ⚠ **远端召回一律先过目录闸**（[usDirHas]）：Nasdaq slookup 会返回 ETF（SPY/TLT/QQQ…）
-//     与优先股（JPM.PRC），只有能在 `us_dir.tsv` 里精确命中的代码才并入候选 ——
-//     目录是唯一权威，不另立名单、不按 asset 字段猜、不给 ETF 开例外。
-//
-// 【现状】远端只有两家：美股 Nasdaq 官方目录、加密币安目录（二选一，不并联）。
-//   中文名统一来自**离线资产**（美股 us_dir.tsv、非美股 names_extra.tsv），
-//   代码目录来自上面两个官方目录；本地不维护任何手写代码表/别名表——
-//   名单会烂、会缺、会和目录漂移（用户明确否掉「白名单那一套」）。
+// 一次搜索最多请求一家远端源，绝不并联，也没有兜底链：① 本地零网络（[UsNames] 离线目录）
+// ② A/H（显式 SH/SZ/BJ/HK 前缀）→ Tencent smartbox 目录；③ 美股 → Nasdaq `autocomplete/slookup`；④ 加密 → 币安 `exchangeInfo`
+// 没有兜底链：本地与远端都没命中就是「无匹配」，不换源拼数；非美股中文名表不增加任何远端请求
+// 美股远端召回一律先过目录闸 [usDirHas]（目录是唯一权威）：不另立名单、不按 asset 猜、不给 ETF/优先股开例外
 
 data class SugItem(val s: String, val tag: String, val pre: Boolean)
 
 /** Nasdaq slookup 的一条证券记录（只有代码与名字；交易所不参与取数）。 */
 internal data class NasdaqSymbol(val symbol: String, val name: String)
 
+/** Tencent smartbox directory hit for an A-share or Hong Kong stock. */
+internal data class TencentSymbol(val symbol: String, val name: String)
+
 object MktSuggest {
 
     // ---------- ① 本地即时（零网络） ----------
 
-    /** Local results use offline names plus direct, syntactically valid A/H codes. */
+    /** 本地即时结果（零网络）：离线目录命中 + 裸六位数字的韩股代码行；A/H 名称来自 Tencent。 */
     fun local(q: String): List<SugItem> = sortTop(favLocal(q))
 
-    /** Self-watch search: A/H code entry is local-only; there is no remote symbol-directory request. */
+    /** A/H queries wait for Tencent's directory result instead of showing a fake market-only row. */
     fun favLocal(q: String): List<SugItem> {
         val query = queryOf(q)
         if (query.isEmpty()) return emptyList()
         val type = MktData.symType(query)
-        if (type == "ashare" || type == "hk") {
-            val label = if (type == "ashare") "A股" else "港股"
-            return listOf(SugItem(MktData.canonicalSym(query), label, true))
+        if (type == "ashare" || type == "hk") return emptyList()
+        // 裸六位数字按契约归韩股（A 股必须带 SH/SZ/BJ 前缀），直出一条代码候选，不打远端。
+        if (Regex("^\\d{6}$").matches(query)) {
+            return listOf(SugItem(query, "韩股", true))
         }
         return UsNames.search(query, 12)
     }
@@ -55,60 +47,265 @@ object MktSuggest {
     fun sortTop(items: List<SugItem>): List<SugItem> =
         items.sortedWith(compareByDescending<SugItem> { it.pre }).take(6)
 
-    /**
-     * 品种显示名 —— **只认内置离线名表**，不联网、不硬译。
-     *
-     * 回落顺序（2026-11-03 t8 起）：**美股目录中文名 → 非美股名表中文名 → 空串**。
-     *   · 美股（us_dir.tsv）覆盖代码/中文名/英文名；
-     *   · 非美股（names_extra.tsv）覆盖加密/大宗/金银/韩股的中文名 —— 这些品种不在美股目录里，
-     *     没有它就只能显示代码（比特币→BTCUSDT、原油→CL00Y、三星电子→005930 都退化成代码）。
-     *   ⚠ 两张表都没有就返回空串，调用方一律回落**显示代码本身**
-     *     （2026-10-13 用户对 ARM / IBM 的裁定：「代码本身就是名字」）。
-     *   ⚠ 这里**刻意不用英文名兜底**：英文法定名顶掉代码是用户当天明确否掉的
-     *     （PLTR / COIN 的标题曾被 "Palantir Technologies Inc" 之类顶掉）。
-     *     英文名只用在**搜索结果**里（用户正在搜，给个英文名比给空更有用，见 [nasdaqSearch]）。
-     */
-    fun favName(s: String): String = UsNames.zhOf(MktData.canonicalSym(s))
+    /** Replace a local code-only placeholder with a remote hit carrying the real name. */
+    internal fun mergeCandidates(local: List<SugItem>, remote: List<SugItem>): List<SugItem> {
+        val localKeys = local.map { candidateKey(it.s) }.toSet()
+        val remoteByKey = remote.associateBy { candidateKey(it.s) }
+        return (local.map { remoteByKey[candidateKey(it.s)] ?: it } +
+            remote.filter { candidateKey(it.s) !in localKeys })
+            .distinctBy { candidateKey(it.s) }
+    }
+
+    private const val NAME_PREFS = "gridcalc_tencent_names_v1"
+    private const val NAME_PREFIX = "name:"
+    private const val NAME_TIME_PREFIX = "time:"
+    private const val NAME_MAX = 200
+    private const val NAME_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+    private const val NAME_RETRY_MS = 30_000L
+    private var appContext: Context? = null
+    private var namesLoaded = false
+    private val nameInFlight = ConcurrentHashMap<String, Boolean>()
+    private val nameAttemptAt = ConcurrentHashMap<String, Long>()
+    private val nameTimes = ConcurrentHashMap<String, Long>()
+    private val nameGeneration = AtomicInteger(0)
+    private val nameExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "MktNameLookup").apply { isDaemon = true }
+    }
+
+    /** Load the small Tencent name cache before either panel paints its first row. */
+    fun attach(c: Context) {
+        val app = c.applicationContext
+        appContext = app
+        if (namesLoaded) return
+        val sp = app.getSharedPreferences(NAME_PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val repair = sp.edit()
+        for ((key, value) in sp.all) {
+            if (!key.startsWith(NAME_PREFIX) || value !is String || value.isBlank()) continue
+            val cacheKey = key.removePrefix(NAME_PREFIX)
+            val timeKey = NAME_TIME_PREFIX + cacheKey
+            val savedAt = sp.getLong(timeKey, now)
+            if (now - savedAt <= NAME_TTL_MS) {
+                tencentNames[cacheKey] = value
+                nameTimes[cacheKey] = savedAt
+                if (!sp.contains(timeKey)) repair.putLong(timeKey, savedAt)
+            } else {
+                repair.remove(key).remove(timeKey)
+            }
+        }
+        repair.apply()
+        trimNameCache(sp)
+        namesLoaded = true
+    }
+
+    private fun trimNameCache(sp: android.content.SharedPreferences? = null) {
+        if (tencentNames.size <= NAME_MAX) return
+        val keep = nameTimes.entries.sortedByDescending { it.value }.take(NAME_MAX)
+            .map { it.key }.toSet()
+        val editor = sp?.edit()
+        for (key in tencentNames.keys.toList()) {
+            if (key !in keep) {
+                tencentNames.remove(key)
+                nameTimes.remove(key)
+                editor?.remove(NAME_PREFIX + key)?.remove(NAME_TIME_PREFIX + key)
+            }
+        }
+        editor?.apply()
+    }
+
+    /** Invalidate callbacks from a hidden/destroyed panel without stopping the app-wide daemon. */
+    fun cancelPendingNameLookups() {
+        nameGeneration.incrementAndGet()
+        nameInFlight.clear()
+    }
+
+    internal fun rememberTencentName(symbol: String, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val key = candidateKey(symbol)
+        val now = System.currentTimeMillis()
+        tencentNames[key] = clean
+        nameTimes[key] = now
+        appContext?.getSharedPreferences(NAME_PREFS, Context.MODE_PRIVATE)?.let { sp ->
+            sp.edit().putString(NAME_PREFIX + key, clean)
+                .putLong(NAME_TIME_PREFIX + key, now).apply()
+            trimNameCache(sp)
+        }
+        trimNameCache()
+    }
+
+    /** Look up an A/H name for direct input, restored favorites, or a cold-start market page. */
+    fun lookupNameAsync(symbol: String, onName: (String) -> Unit = {}) {
+        val canonical = MktData.canonicalSym(symbol)
+        val type = MktData.symType(canonical)
+        if (type != "ashare" && type != "hk") return
+        val key = candidateKey(canonical)
+        if (favName(canonical).isNotEmpty()) return
+        val now = System.currentTimeMillis()
+        val attemptedAt = nameAttemptAt[key] ?: 0L
+        if (now - attemptedAt < NAME_RETRY_MS) return
+        nameAttemptAt[key] = now
+        if (nameAttemptAt.size > NAME_MAX * 2) {
+            nameAttemptAt.entries.removeIf { it.value < now - NAME_RETRY_MS }
+        }
+        if (nameInFlight.putIfAbsent(key, true) != null) return
+        val generation = nameGeneration.get()
+        nameExecutor.execute {
+            try {
+                tencentSearch(canonical)
+                val resolved = favName(canonical)
+                if (resolved.isNotEmpty()) {
+                    try {
+                        Handler(Looper.getMainLooper()).post {
+                            if (generation == nameGeneration.get()) onName(resolved)
+                        }
+                    } catch (_: Throwable) {
+                        if (generation == nameGeneration.get()) onName(resolved)
+                    }
+                }
+            } finally {
+                nameInFlight.remove(key)
+            }
+        }
+    }
+
+    /** 品种显示名：A/H 优先用 Tencent 缓存，其余用内置离线名表；未命中返回空串由调用方回落显示代码，不用英文法定名顶替代码。 */
+    fun favName(s: String): String {
+        val canonical = MktData.canonicalSym(s)
+        val key = candidateKey(canonical)
+        val name = tencentNames[key]
+        if (name != null) {
+            val savedAt = nameTimes[key] ?: 0L
+            if (System.currentTimeMillis() - savedAt <= NAME_TTL_MS) return name
+            tencentNames.remove(key)
+            nameTimes.remove(key)
+            appContext?.getSharedPreferences(NAME_PREFS, Context.MODE_PRIVATE)?.edit()
+                ?.remove(NAME_PREFIX + key)?.remove(NAME_TIME_PREFIX + key)?.apply()
+        }
+        return UsNames.zhOf(canonical)
+    }
+
+    private val tencentNames = ConcurrentHashMap<String, String>()
+
+    /** 这两个模式只建一次：每次调用都 new Regex 会重复编译正则，在自选行重绑时成为主线程热点。 */
+    private val RE_CN_A_SHARE = Regex("^(SH|SZ|BJ)\\d{6}$")
+    private val RE_HK_CODE = Regex("^HK\\d{1,5}$")
+
+    private fun candidateKey(s: String): String {
+        val canonical = MktData.canonicalSym(s).uppercase(Locale.US)
+        return when {
+            canonical.matches(RE_CN_A_SHARE) -> canonical
+            canonical.matches(RE_HK_CODE) -> canonical.drop(2).padStart(5, '0')
+            else -> canonical
+        }
+    }
 
     private fun queryOf(q: String): String = q.trim().uppercase(Locale.US)
 
     // ---------- ② 远端（美股 / 加密二选一，一次搜索只打一家） ----------
 
-    /**
-     * Remote lookup is reserved for US/crypto directories. Valid A/H codes are surfaced locally,
-     * then their chart data is fetched from Tencent; do not query Nasdaq for them.
-     */
+    /** 远端查询：显式 A/H 走 Tencent 目录，美股走 Nasdaq，加密走币安。 */
     fun remote(q: String): List<SugItem> {
         val query = queryOf(q)
         return when (remoteTarget(query)) {
             RemoteTarget.NONE -> emptyList()
+            RemoteTarget.TENCENT -> tencentSearch(query)
             RemoteTarget.BN -> cryptoSearch(query)
             RemoteTarget.NASDAQ -> nasdaqSearch(query)
         }
     }
 
-    /** 远端查询目标：**纯函数**（无网络、无状态），单测可直接断言。 */
-    internal enum class RemoteTarget { NONE, NASDAQ, BN }
+    /** 远端查询目标；判定见 [remoteTarget]（纯函数，无网络无状态，单测直接断言）。 */
+    internal enum class RemoteTarget { NONE, TENCENT, NASDAQ, BN }
 
-    /**
-     * 这次输入需不需要打远端、打哪家。
-     *
-     *   ⟹ current routing:
-     *     · crypto → Binance directory;
-     *     · Korea / metals / commodities → NONE (offline names are sufficient);
-     *     · A/H direct codes → NONE (local code candidate; Tencent is a quote source, not a search directory);
-     *     · Chinese input → NONE;
-     *     · remaining US symbols/names → Nasdaq.
-     */
+    /** 这次输入打哪家远端（纯函数，无网络无状态）：加密→币安；A/H（显式 SH/SZ/BJ/HK）→Tencent；其余美股代码/名称→Nasdaq。 */
+    // 韩股、贵金属、商品、unsupported、纯非 ASCII（中文）输入 → NONE，绝不白打一次远端
     internal fun remoteTarget(raw: String): RemoteTarget {
         val query = queryOf(raw)
         if (query.isEmpty()) return RemoteTarget.NONE
         return when (MktData.symType(query)) {
-            "unsupported", "ashare", "hk" -> RemoteTarget.NONE
+            "unsupported" -> RemoteTarget.NONE
+            "ashare", "hk" -> RemoteTarget.TENCENT
+            // Bare six-digit codes remain Korean by contract; A-shares must carry SH/SZ/BJ.
+            "kr" -> RemoteTarget.NONE
             "crypto" -> RemoteTarget.BN
-            "kr", "gold", "silver", "cmdty" -> RemoteTarget.NONE
+            "gold", "silver", "cmdty" -> RemoteTarget.NONE
             else -> if (query.none { it.code in 0x20..0x7E }) RemoteTarget.NONE
                     else RemoteTarget.NASDAQ
+        }
+    }
+
+    // ---------- Tencent A/H directory search ----------
+
+    private const val TX_HINT_URL = "https://smartbox.gtimg.cn/s3/?t=all&q="
+    private val TX_MARKETS = setOf("SH", "SZ", "BJ", "HK")
+
+    /** Parse Tencent's v_hint rows: market~code~name~alias~kind, separated by ^. */
+    internal fun parseTencentLookup(payload: String): List<TencentSymbol> {
+        val quoted = payload.substringAfter("v_hint=\"", "").substringBeforeLast("\"")
+        if (quoted.isEmpty() || quoted == "N") return emptyList()
+        val hint = quoted.replace(Regex("\\\\u([0-9a-fA-F]{4})")) {
+            it.groupValues[1].toInt(16).toChar().toString()
+        }
+        val out = ArrayList<TencentSymbol>()
+        val seen = HashSet<String>()
+        for (entry in hint.split('^')) {
+            val fields = entry.split('~')
+            if (fields.size < 5) continue
+            val market = fields[0].trim().uppercase(Locale.US)
+            if (market !in TX_MARKETS) continue
+            val name = fields[2].trim()
+            val kind = fields[4].trim().uppercase(Locale.US)
+            if (name.isEmpty() || !kind.startsWith("GP")) continue
+            val symbol = normalizeTencentHintSymbol(market, fields[1].trim()) ?: continue
+            if (seen.add(symbol)) out.add(TencentSymbol(symbol, name))
+        }
+        return out
+    }
+
+    private fun normalizeTencentHintSymbol(market: String, rawCode: String): String? = when (market) {
+        "HK" -> rawCode.takeIf { it.matches(Regex("^\\d{1,5}$")) }?.padStart(5, '0')
+        "SH", "SZ", "BJ" -> rawCode.takeIf { it.matches(Regex("^\\d{6}$")) }?.let { market + it }
+        else -> null
+    }
+
+    internal fun mergeTencentHits(entries: List<TencentSymbol>, q: String): List<SugItem> {
+        val query = queryOf(q)
+        if (query.isEmpty()) return emptyList()
+        val queryKey = candidateKey(query)
+        val ranked = entries.mapNotNull { entry ->
+            val code = candidateKey(entry.symbol)
+            val name = entry.name.uppercase(Locale.US)
+            val rank = when {
+                entry.symbol == query || code == query || code == queryKey || name == query -> 0
+                entry.symbol.startsWith(query) || code.startsWith(query) || code.startsWith(queryKey) || name.startsWith(query) -> 1
+                entry.symbol.contains(query) || code.contains(query) || code.contains(queryKey) || name.contains(query) -> 2
+                else -> return@mapNotNull null
+            }
+            rememberTencentName(entry.symbol, entry.name)
+            Pair(rank, entry)
+        }.sortedBy { it.first }
+        return ranked.take(12).map { (rank, entry) ->
+            SugItem(entry.symbol, entry.name, rank < 2)
+        }
+    }
+
+    private fun tencentSearch(query: String): List<SugItem> {
+        if (query.isEmpty()) return emptyList()
+        val lookupQuery = when {
+            query.matches(Regex("^(SH|SZ|BJ|HK)\\d{1,6}$")) -> query.drop(2)
+            else -> query
+        }
+        return try {
+            val payload = MktData.get(
+                TX_HINT_URL + URLEncoder.encode(lookupQuery, "UTF-8"),
+                accept = "text/plain", ua = "Mozilla/5.0", timeoutMs = 8_000,
+                referer = "https://gu.qq.com/"
+            )
+            mergeTencentHits(parseTencentLookup(payload), query)
+        } catch (e: Exception) {
+            android.util.Log.w("MktSymDir", "Tencent A/H lookup failed: " + e)
+            emptyList()
         }
     }
 
@@ -119,10 +316,7 @@ object MktSuggest {
     /** Nasdaq 回的是 `^[A-Z][A-Z0-9.\\-]{0,9}$` 形态的代码；非法/重复一律丢。 */
     private val NASDAQ_SYMBOL = Regex("^[A-Z][A-Z0-9.\\-]{0,9}$")
 
-    /**
-     * 解析 Nasdaq `autocomplete/slookup` 回包（纯函数，单测直接喂样例）。
-     * 只要 STOCKS / ETF 两类资产（指数、期权、基金其它形态不进联想）。
-     */
+    /** 解析 Nasdaq `autocomplete/slookup` 回包（纯函数）：只要 STOCKS / ETF 两类资产，指数/期权/基金等其它形态不进联想。 */
     internal fun parseNasdaqLookup(payload: String): List<NasdaqSymbol> {
         if (payload.isBlank()) return emptyList()
         return try {
@@ -158,26 +352,11 @@ object MktSuggest {
         }
     }
 
-    /**
-     * 美股远端命中的**准入闸**：代码必须在内置离线目录（`us_dir.tsv`）里。
-     *
-     * ⚠ 2026-11-03 t11（t3 实测）：Nasdaq slookup 的召回里混着 **ETF**（SPY/TLT/QQQ…）与
-     *   **优先股**（JPM.PRC），而它们当时被直接并入候选 ⟹ 用户在自选搜索框里能搜到、还能加自选。
-     *   离线目录（资产侧已按结构筛过：只留普通股、无 ETF/优先股/权证）**不含**这些代码。
-     *   ⟹ 判据只留一条：**目录里有没有这个代码**。目录就是唯一权威，不另立名单。
-     *   ⚠ 刻意**不按 `asset` 字段过滤**：该字段不可靠（JPM.PRC 的 asset 也是 STOCKS），
-     *     也不给 ETF 开任何"放行例外" —— 目录外的代码一个都不进候选。
-     *   ⚠ 也不维护任何黑白名单：用户明确否掉"白名单那一套"，名单会烂、会缺、会和目录漂移。
-     */
+    /** 美股远端命中的准入闸：代码必须在内置离线目录（`us_dir.tsv`）里，目录外的一个都不进候选。 */
+    // 判据只有「目录里有没有这个代码」（ETF/优先股不在目录 ⟹ 整条挡掉）；刻意不按 `asset` 过滤（不可靠：JPM.PRC 也标 STOCKS），不维护名单、不给 ETF 开例外
     internal fun usDirHas(symbol: String): Boolean = UsNames.hasUs(symbol)
 
-    /**
-     * 美股远端命中的合并：**目录准入 → 排序 → 显示名**（纯函数，单测直接喂解析结果，不联网）。
-     *
-     * ⚠ 准入必须发生在「并入候选之前」——它是过滤，不是提示：目录外的代码直接丢弃。
-     *   这一道就同时挡住 ETF（SPY/TLT/QQQ…）与优先股（JPM.PRC/.PRA），
-     *   因为离线目录里本来就没有它们（t7 的资产校验已断言 SPY/TLT/QQQ/VOO/DIA/XLK/JPM.PRC 不在列）。
-     */
+    /** 美股远端命中的合并：目录准入 → 排序 → 显示名（纯函数，不联网）。 */
     internal fun mergeNasdaqHits(entries: List<NasdaqSymbol>, q: String): List<SugItem> {
         val query = q.trim().uppercase(Locale.US)
         if (query.isEmpty()) return emptyList()
@@ -192,20 +371,16 @@ object MktSuggest {
                 symbol.contains(query) || name.contains(query) -> 2
                 else -> return@mapNotNull null
             }
-            Triple(rank, entry, name)
+            Pair(rank, entry)
         }.sortedBy { it.first }
-        return ranked.take(8).map { (rank, entry, _) ->
+        return ranked.take(8).map { (rank, entry) ->
             val cn = UsNames.zhOf(entry.symbol)
             SugItem(entry.symbol, if (cn.isNotEmpty()) cn else entry.name.ifEmpty { "美股" }, rank < 2)
         }
     }
 
-    /**
-     * 美股搜索：Nasdaq 官方按词接口（2.3–2.6KB/次；与行情同域名）+ 目录准入（见 [usDirHas]）。
-     * ⚠ 曾经在这里并联过东财 suggest（拿代码）与东财 ulist（拿中文名）——
-     *   本轮**两条都删了**：中文名改由内置离线目录提供，代码目录由 Nasdaq 官方给。
-     *   反馈给用户的显示名取「内置中文名 > Nasdaq 英文名 > 美股」。
-     */
+    /** 美股搜索：Nasdaq 官方按词接口（2.3–2.6KB/次）+ 目录准入（见 [usDirHas]）。 */
+    // 显示名取「内置中文名 > Nasdaq 英文名 > 美股」
     internal fun nasdaqSearch(q: String): List<SugItem> {
         val query = queryOf(q)
         if (query.isEmpty()) return emptyList()
@@ -225,11 +400,7 @@ object MktSuggest {
     @Volatile private var bnAt = 0L
     @Volatile private var bnRetryAt = 0L
 
-    /**
-     * 解析币安 `exchangeInfo`（纯函数，单测直接喂样例）。
-     * 只收 `status=TRADING` 且报价币在 [SPOT_QUOTES] 里的现货对；
-     * BTC 打头只留 BTCUSDT（既有收敛口径，见 [converged]）。
-     */
+    /** 解析币安 `exchangeInfo`（纯函数）：只收 `status=TRADING` 且报价币在 [SPOT_QUOTES] 的现货对；BTC 打头只留 BTCUSDT（见 [converged]）。 */
     internal fun parseBinanceSymbols(payload: String): List<String> {
         if (payload.isBlank()) return emptyList()
         return try {
@@ -253,11 +424,8 @@ object MktSuggest {
         }
     }
 
-    /**
-     * 全币对目录（懒缓存）。
-     * ⚠ 单次 ~1.0MB（exchangeInfo 含每个币对的过滤器定义）：只在**币对形态的搜索**里取一次，
-     *   成功缓存 6 小时，失败 1 分钟冷却 —— 弱网下也不会每次敲键盘都拉一遍。
-     */
+    /** 全币对目录（懒缓存）。 */
+    // 单次 ~1.0MB（exchangeInfo 含每个币对的过滤器定义）：只在币对形态的搜索里取一次；成功缓存 6 小时、失败 1 分钟冷却
     private fun binanceSymbols(): List<String> {
         val now = System.currentTimeMillis()
         bnCache?.let { if (now - bnAt < BN_TTL_MS) return it }
@@ -283,14 +451,15 @@ object MktSuggest {
         }
     }
 
-    // BTC收敛终态(v3.3):BTC打头只出BTCUSDT,其余变体一律不收
+    // BTC 收敛口径：BTC 打头只留 BTCUSDT，其余变体一律不收。
     private fun converged(s: String): Boolean =
         !(s.startsWith("BTC") && s != "BTCUSDT")
 
     private fun cryptoSearch(query: String): List<SugItem> {
         val out = mutableListOf<SugItem>()
+        // binanceSymbols 已按 BTC 收敛口径过滤且去重，这里只做前缀匹配与条数截断。
         for (s in binanceSymbols()) {
-            if (s.startsWith(query) && converged(s) && out.none { it.s == s } && out.size < 20) {
+            if (s.startsWith(query) && out.size < 20) {
                 out.add(SugItem(s, "币", true))
             }
         }
@@ -299,26 +468,18 @@ object MktSuggest {
 
     // ---------- 自选搜索的排序与过滤 ----------
 
-    /**
-     * 精确 > 前缀 > 包含，最多 12 条（照稿 `paintFavResults`）。
-     *
-     * ⚠ 2026-10-19 r8 · **A-1（用户拍板「按稿子口径处置」）**：**不再**用 `it.s !in mine` 过滤。
-     *   改前：已收藏的 code 被从候选里剔除 ⟹ 稿的三态阶梯**在真机结构性不可达**，
-     *   用户搜自己已收藏的品种只会拿到「无匹配」误报。
-     *   改后：已收藏项**重新出现在候选里**，行态判定（FavPanel `it.s in mine -> SugState.IN_LIST`）
-     *   于是可达，与稿三态（＋ 可加 / 已加入 / 已在自选）同构。
-     *   ⚠ `mine` 形参**保留不动**（它是三态阶梯的唯一开关点，删形参要连改调用点）。
-     */
-    fun rankFav(items: List<SugItem>, q: String, mine: Set<String>): List<SugItem> {
+    /** 精确 > 前缀 > 包含，最多 12 条（照稿 `paintFavResults`）。 */
+    // 勿按 `it.s !in mine` 过滤：剔掉已收藏项会让稿的三态阶梯结构性不可达（搜已收藏品种得「无匹配」误报）
+    // 已收藏项须留在候选里，由行态判定（FavPanel `it.s in mine -> SugState.IN_LIST`）出「已在自选」；`mine` 因此不参与过滤，仅保留签名
+    fun rankFav(items: List<SugItem>, q: String): List<SugItem> {
         val query = queryOf(q)
         fun rank(x: SugItem): Int = when {
             x.s == query -> 0
             x.s.startsWith(query) -> 1
             else -> 2
         }
-        // 中文名命中的条目 s=代码、tag=中文名（或英文名）⟹ tag 参与过滤，否则 s=STX 配 q=希捷 会被丢。
-        // ⚠ 英文名不是全大写（`Apple Inc. - Common Stock`）：这里必须**大小写不敏感**，
-        //   否则搜 `APPLE` 时本地目录明明命中 AAPL，却被这道过滤整条丢掉（=「无匹配」误报）。
+        // 中文名命中的条目 s=代码、tag=中文名（或英文名）⟹ tag 参与过滤，否则 s=STX 配 q=希捷 会被丢
+        // 英文名不是全大写（`Apple Inc. - Common Stock`）⟹ 必须大小写不敏感，否则搜 `APPLE` 会把命中的 AAPL 整条丢掉
         return items.filter {
             it.s.contains(query) || query.contains(it.s) ||
                 it.tag.uppercase(Locale.US).contains(query)

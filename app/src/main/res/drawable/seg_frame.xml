@@ -1,9 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 分段器**轨道**（Seg 容器；与 seg_box 同角色，两个名字都在用）。
-     2026-10-16 t49 · 方向 B §2.4-3.6 + §2.3：
-       display:inline-flex 的轨道在 App 侧 = 宿主 LinearLayout + 本 drawable；
-       底 bg-surface-2、圆角 r999（改前：透明底 + 1px 描边 + 8dp）。
-       overflow:hidden ⟹ 宿主的 clipToOutline（见 page_settings.xml）保留不变。 -->
+<!-- 分段器**轨道**（Seg 容器；与 seg_box 同角色，两个名字都在用）。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="?attr/colorSurface2" />

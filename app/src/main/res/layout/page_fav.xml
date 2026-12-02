@@ -24,23 +24,7 @@
 
 
 
-        <!-- t201 ⑥ AppBar —— 稿 L422 <AppBar title="自选"/>。此前整块缺失。
-
-             稿: padding 14/16/12 + borderBottom 1px + 标题 T.title(16)/fontWeight 600/colorInk
-             ⚠ 2026-10-21 t24（闸 2 裁定落地，详见 48_闸2档外与口径残留清单.md §6）：
-               方向-B 稿**无 AppBar**（流程走查_20261019/01_自选与搜索添加.md:157）⟹ 本块三件（fav_title /
-               fav_subtitle / fav_appbar_line）均 visibility=gone，且 Kotlin 侧不接线（FavPanel 不引用 fav_title，
-               fav_subtitle 只被读取、从不置 VISIBLE）⟹ 屏上不渲染 ⟹ **本块三件的改值无视觉影响**；
-               按裁定 2 ②（无稿出处 ⟹ 吸 7 档）落地：
-               fav_title paddingTop 13.4→12dp、paddingBottom 1.9→删 0；fav_subtitle paddingBottom 9.5→8dp。
-               ⚠ 但 t24 在**本文件别处**有**屏上可见**的改值 ⟹ 自选页浅/深两张 Paparazzi 基线会变 ⟹ t43 曾于 2026-10-21 重录
-               （浅 9be93ea742202a28 / 深 cd2d648d50175fbf），但被并发任务 t35 逐字节回滚（record 任务带 tests 过滤参数会连带重写其它 golden）⟹ 终态重录归 t47：
-               ① fav_search 水平内边距 12.4→12dp ⟹ 搜索框提示文字左移 0.4dp（子像素重栅格化，水平位置未移）；
-               ② fav_sort_dist / fav_sort_gain / fav_sort_ratio 内边距 1.9→删 0 ⟹ 表头排序标签上移 1.9dp（fav_sort_dist 另左移 1.9dp）⟹ 表头行高 −3.8dp ⟹ 其下所有列表行上移 3.8dp。
-               （t43 实测差 2.1376% = 9619px，差异落在 搜索框提示文字带 y79–98、表头排序行带 y172–189
-                 与其下两段列表行 y208–229 / y248–267；AppBar 三件不在屏上，不产生像素差。）
-
-             ⚠ 下面那条 L15 旧注释曾写「稿:无页面大标题」, 那是错的, 已一并纠正。 -->
+                <!-- t201 ⑥ AppBar —— 稿 L422 <AppBar title="自选"/>。此前整块缺失。 -->
 
         <TextView
 
@@ -69,27 +53,7 @@
 
             android:letterSpacing="-0.01" />
 
-        <!-- t8 照稿 A1·副标：「N 个品种 · 全部美元口径」。
-             ⚠⚠ **这是本轮唯一一项「稿里没有可抄的 markup」的改动**，理由必须写清楚:
-               稿 v2.html:1600-1607 有一整段墓碑，逐字:
-                 「原先这里有个 AppBar「自选」+「9 个品种 · 全部美元口径」副标，已于 2026-09-30
-                   按用户裁定整块删除（底部导航栏第一项已写着「自选」，重复是噪音；且「9 个品种」
-                   是写死的，品种增删后不会跟着变）…本轮**没有**加回来：用户正在抱怨屏上多出来的字…
-                   **要不要补，等用户拍板**。」
-               ⟹ 现行稿的状态是「**没有**这条副标」，且稿自己把这件事挂起来等用户拍板。
-               **2026-10-02 用户裁定「完全照稿子改」= 拍板补上**，故本条补。
-             ⚠ 排版是**重建**的（稿没留下任何副标的样式）: 取 T.note(12px) / ink2
-               （稿的 CSS 变量名以两个减号开头，XML 注释里写不出来，故此处只写变量名）。
-               稿对这条的定位见 v2.html:1591「数字不是解释，解释才是」—— 它是安静的注脚，
-               不是第二个标题，故给 note 档 + ink2，不给 title 档。
-             ⚠ fav_title 的 paddingBottom 12dp →（2026-10-21 t24 删 0），副标吃 8dp，合计 8dp，
-               AppBar 的外框几何与改前逐像素相同，底下的 1dp 分隔线不会移位。
-             ⚠ N 取**真实自选数**，不写死 —— 正是稿墓碑里点名要避免的「9 个品种 写死」。
-             ⚠⚠ **visibility="gone"，且 Kotlin 侧故意不接线**（t8 2026-10-02 captain 裁定）：
-                稿墓碑说这条副标已被用户删掉、要「等用户拍板」，与本次「完全照稿子改」指向相反，
-                只有用户能定。⟹ 代码备好但**屏上不出现**，AppBar 几何与改前逐像素相同。
-                用户拍板后要做两步：① 把这行 visibility 去掉；② repaint() 里补
-                `paintFavSubtitle(a.size)`（实现已备好，见 FavPanel.paintFavSubtitle）。 -->
+                <!-- t8 照稿 A1·副标：「N 个品种 · 全部美元口径」。 -->
         <TextView
 
             android:id="@+id/fav_subtitle"
@@ -137,20 +101,10 @@
 
 
 
-        <!-- 搜索区在 AppBar 之下(稿 L423)。t201 前这里写的是「稿:无页面大标题」——
+                <!-- 搜索区在 AppBar 之下(稿 L423)。 -->
 
-             那是错的: 稿 L422 就是 <AppBar title="自选"/>, 标题已在上方补回。 -->
-
-        <!-- t102 第2步:**去掉大圆角卡片容器**(原先整张列表裹在 card_bg 里)。
-
-             handoff §5.1/§3.1:改成「无卡片 + 1px 发丝线 + 行对齐」,分隔靠行间细线而不是靠圆角盒子。 -->
-<!-- ⚠ 2026-10-02 照稿：本容器补上左右 16dp（space_4）。
-             稿 v2.html:1464 逐字 `padding:'11px 16px'` —— 搜索块整体内缩 16px，
-             紧跟着 v2.html:1465 的「搜索添加」与 v2.html:1466 的输入框。
-             改前本容器**没有**任何 padding，于是「搜索添加」四个字贴屏幕左缘（首字被切），
-             输入框也满幅出血，与稿不一致。
-             ⚠ fav_srcrow / fav_srcdetail 的自身左右 padding 已同步去掉（见下），
-               否则两处叠加成 32px。列表行 fav_list(:484) 不在本容器内，行内边距不受影响。 -->
+                <!-- t102 第2步:**去掉大圆角卡片容器**(原先整张列表裹在 card_bg 里)。 -->
+<!-- 2026-10-02 照稿：本容器补上左右 16dp（space_4）。 -->
         <LinearLayout
 
             android:layout_width="match_parent"
@@ -167,49 +121,10 @@
 
             android:clipToPadding="false">
 
-            <!-- ⚠ 2026-10-02 用户看图指出「搜索框像粘着了什么东西」。
-                 无障碍树实测(1080px 屏,density 2.75):
-                   fav_search 边框  L=44  (16dp)
-                   fav_head   文字  L=88  (32dp)
-                   行内        文字  L=88  (32dp)
-                 ⟹ 搜索框**边框**与表格**文字**左右各差整整一个 space_4,不在同一条基线上。
-
-                 ⚠ 走过的弯路,别重走:先试着把**本容器**的外缩从 space_4 提到 space_8,
-                   装机后复测发现 fav_search / fav_head / fav_list **三个一起**从 44 移到 88,
-                   框与文字的差值纹丝不动 —— 说明本容器包的是**整页内容**(搜索块 + 表格),
-                   不是只包搜索块。框和文字一起右移,等于什么都没改。
-
-                 真正的修法在别处:稿 v2.html 里 搜索块(L1464 '11px 16px')、
-                 行容器(L384 '13px 16px 14px')、列头(L1642 '0 16px 8px')三处的 16px
-                 都是**各自的内边距**,而稿的页面根容器**零内边距** —— 三者最终都落在 16px。
-                 App 把这 16px 同时算进了【本容器的外缩】和【表头/行内的内缩】,等于加了两次,
-                 表格文字被推到 32dp,搜索框边框留在 16dp,于是错开。
-
-                 ⟹ 修法:撤掉表头与行内那 16dp **内缩**(它们与本容器的外缩重复),
-                   让表格文字落回 16dp,与搜索框边框同基线。本容器保持 space_4 不动。
-
-                 ⚠ paddingBottom=space_3 是另一件事,别与上面混为一谈:
-                 2026-10-02 用户第二次指出「搜索框像粘着了什么东西」,这次指的是
-                 **垂直方向**。实测搜索框底边 y=332、其下的 1dp 分隔线 y=332..335,
-                 两者间距 **0px** —— 圆角框的描边下沿和那条直线贴死在一起,
-                 看着像框下面粘了根线。稿 v2.html:1464 的搜索块是 `padding:'11px 16px'`,
-                 下沿本来就留 11px;App 这边只有左右内缩、**没有下边距**,所以贴住了。
-                 补 space_3(12dp) 与稿的 11px 差 1dp,在 density 2.75 下是 3px。 -->
+                        <!-- 2026-10-02 用户看图指出「搜索框像粘着了什么东西」。 -->
 
 
-            <!-- ⚠⚠ 2026-10-28 t2 · 搜索卡按 Oct-28 稿重排（`.fav-search`，四屏-自选页.html:33-43）。
-                 稿逐字：`margin-top: sp-3; padding: sp-3 sp-3 sp-2; background: bg-surface;
-                 border: hairline solid border; border-radius: r-card; box-shadow: elev-1`
-                 ⟹ 本容器：外缩=0（页面列自己给 space_2，稿 `.fav` 的 `padding: 0 sp-2 sp-4`）、
-                   上距=space_3、内边距=左右上 space_3 / 下 space_2。
-                 · 卡面 = @style/Widget.GridCalc.Card（2026-10-28 起自带 1dp colorBorder 发丝，
-                   与稿的 border 一致）+ 抬升 elev_1（深色 0dp）
-                 · **搜索卡保留卡片形态**（2026-10-28 用户裁定：搜索栏与候选菜单都保留卡；
-                   只有下方的自选列表去卡片化，走平铺 + 发丝，见 fav_head / FavPanel.submitRows）
-                 ⚠ 与改前（t51 2026-10-16 版）的差：外缩 space_4 → 0（改由页面列给 space_2）、
-                   内边距 space_4 → sp-3 / sp-3 / sp-2。
-                 ⚠ 候选浮层 fav_sug_box **不再是本容器的子节点**（改前是卡中卡，稿点名不许）——
-                   见下方独立成层的 fav_sug_box。 -->
+                        <!-- 2026-10-28 t2 · 搜索卡按 Oct-28 稿重排（`.fav-search`，四屏-自选页.html:33-43）。 -->
             <LinearLayout
 
                 android:layout_width="match_parent"
@@ -248,51 +163,11 @@
 
                 android:textSize="@dimen/fs_note" />
 
-            <!-- ⚠⚠ 2026-10-28 t11 · 「搜索添加」按 Oct-28 稿收字重与字距（`.fav-sec`，四屏-自选页.html:44-50）：
-                 font-size = fs-note；letter-spacing = 0.04em；
-                 font-weight = fw-semibold；color = ink-faint
-                 （稿里是 CSS 变量写法，变量名的两个前导减号在 XML 注释里不可写，故这里只写变量名。）
-                 ⟹ 旧值 textStyle="bold"(700) + 无字距，新值 fontFamily="@font/inter_semibold"(真 600) +
-                   letterSpacing="0.04"；textColor 不动（稿就是 ink-faint = ?attr/colorFaint）。
-                 ⚠ 为什么不写 textStyle="bold" + textFontWeight="600"：`textFontWeight` 是 API 28+，
-                   本项目 minSdk=26 ⟹ 直接指定 semibold 字面文件，26/27/28+ 三档一致。
-                 ⚠ 实测（emulator-5556，824×1784@320，同一个 12sp 词组）：
-                   改前 96px 宽 / 改后 100px 宽（+4px = +2dp，正是 0.04em × 12sp × 4 字），
-                   高度仍 36px（**单行**，dump 里 text 仍是完整的「搜索添加」⟹ 没被裁）。
-                   墨迹像素数与平均灰度**逐值相同**（1317 / 115.6）：这 4 个字是汉字，Inter 不含 CJK，
-                   字形由系统 Noto CJK 回退提供，而回退链不吃「请求的 600」⟹ 屏上看到的是
-                   「字距变松」，字重与改前持平（改前的 textStyle="bold" 在 CJK 回退上本来也没变粗）。
-                   若要 CJK 也真的拿到 600，得另加 values-v28 的 textFontWeight="600"（API 28+ 才生效）——
-                   本任务未要求，留作后续可选项。 -->
+                        <!-- 2026-10-28 t11 · 「搜索添加」按 Oct-28 稿收字重与字距（`.fav-sec`，四屏-自选页.html:44-50）： font-size = fs-note； -->
 
-                <!-- ⚠ 2026-10-02 删掉这里的 android:fontFamily="sans-serif-medium"。
-                     两个理由:
-                     ① 它把这一行**钉回 Roboto Medium**,绕过了主题里的 Inter(全 App 唯一一处)。
-                     ② 稿 v2.html:1465 逐字 `fontSize:T.note, color:var(ink2), marginBottom:5`
-                        —— **没有** fontWeight,就是常规字重,Medium 是 App 自己加的。
-                     删掉后继承主题的 Inter Regular,两件事一起解决。 -->
+                                <!-- 2026-10-02 删掉这里的 android:fontFamily="sans-serif-medium"。 -->
 
-            <!-- t8 照稿 A1①：搜索框加框。
-                 稿 v2.html:1466-1467 逐字（变量名以两个减号开头，XML 注释里写不出，故只写名）：
-                     padding:'11px 13px', border:'1px solid var(line)', borderRadius:8
-                 + v2.html:1472 `fontSize:T.title`（=16px）。
-                 改前 background=@null / padding 10dp / fs_note(12sp) / typeface=monospace ——
-                 裸 EditText，屏上连框都没有（t1 实测记录见 视觉对照-自选屏.md §3.2）。
-                 ⚠ typeface=monospace 已去掉：稿给这个 input 的 class 是 `num`
-                   （v2.html:1468 / :10 = font-variant-numeric:tabular-nums + font-feature-settings:"tnum"），
-                   那是**只管数字**的；monospace 会把「黄金」也排成等宽，稿里没有这个效果。
-                   ⟹ 改用 fontFeatureSettings="tnum" 对齐稿，minSdk 26 够（该属性 API 21+）。
-                 ⚠ 框高 2026-10-21 t67 按方向-B 稿返工为 44dp：稿 .fav-field { height: 44px }
-                   （四屏-自选页.html:44-50）⟹ 1:1 = 44dp。旧的 48dp「最小可点区」理由引的是 v2 稿，已作废。
-                 ⚠ 2026-10-21 t24（闸 2 裁定 2 ① 1:1 返工为稿值）：现行 方向-B 稿 .fav-field
-                   padding: 0 sp-3（稿 CSS 变量即档位 sp-3；四屏-自选页.html:44-50）⟹ 水平 12px / 垂直 0 ⟹ App 已 1:1 落地为
-                   左右 12dp、上下 0（旧稿 v2 的 11px 13px 已被方向-B 稿取代）；框高按上一条 t67 返工为 44dp。
-                  ⚠ 2026-10-02 补 marginBottom=space_3(12dp)：用户指出「搜索框像粘着了什么东西」，
-                    指的是**垂直**方向 —— 框是圆角描边、其下紧跟一条 1dp 直分隔线，
-                    实测间距 0px（框底 y=332、分隔线 y=332..335），两条线贴死读成一根。
-                    稿 v2.html:1464 搜索块 padding '11px 16px' 本来就有这 11px 下沿留白，App 这边缺了。
-                    ⚠ 写在**本控件**上而不是父容器：父容器包的是整页内容（下方还有 fav_srcdetail /
-                    分隔线 / fav_head / fav_list），paddingBottom 会落在最末尾、在屏外，看不见。 -->
+                        <!-- t8 照稿 A1①：搜索框加框。 -->
             <EditText
 
                 android:id="@+id/fav_search"
@@ -327,10 +202,7 @@
 
                 android:fontFeatureSettings="tnum" />
 
-            <!-- t111 (1) 源状态行:复用行情页同一套机制(2026-10-12 起为 MktData.legsOf(行情页当前品种);
-             ⚠ 旧注释写的 MktData.lastLegs 已在同日删除 —— 它全局不分品种,曾导致「TSLA 显示 Naver」),不另发请求。
-
-                 形状编码不变 —— 实心点●=正常 / 空心环○=异常;颜色 colorSub 灰圈,**不变紫**。 -->
+                        <!-- t111 (1) 源状态行:复用行情页同一套机制; 旧注释写的 MktData.lastLegs 已在同日删除 —— 它全局不分品种,曾导致「TSLA 显示 Naver」),不另发请求。 -->
 
             <LinearLayout
 
@@ -356,11 +228,7 @@
                 android:paddingTop="12dp"
                 android:paddingBottom="12dp">
 
-                <!-- #5 稿 L322-324: 8px 圆点。改前是 12sp 的字形 ●, 真机实测墨迹只有 16px
-     (稿 8px 折合本机 8dp×2.75 = 22px), 而且环的描边粗细**根本拿不到** ——
-     系统字体里 ● 与 ○ 是两套独立字形, 不是同一图形的实心/空心两态。
-     ⚠ 下面仍是 TextView、id 仍是 fav_srcdot, **没有换控件**; text 恒为空串。
-     r9（2026-10-20）：圆点尺寸由档外值归进间距档 8dp（对上上面「稿 8px 圆点」）。 -->
+                                <!-- 5 稿 L322-324: 8px 圆点。 -->
                 <TextView
 
                     android:id="@+id/fav_srcdot"
@@ -411,13 +279,7 @@
 
             </LinearLayout>
 
-            <!-- t324 #9 稿 L328-340: 逐腿明细是**每腿一个独立行**(flex/baseline/gap10/
-
-                 padding 11-16-11-32 + borderTop 1px), 改前是一个 TextView 用 \n 拼。
-
-                 这里从 TextView 换成 LinearLayout(vertical) 承载那些行;
-
-                 Kotlin 侧 favSrcDetailV 的类型同步改成 LinearLayout。 -->
+                        <!-- t324 #9 稿 L328-340: 逐腿明细是**每腿一个独立行**(flex/baseline/gap10/ padding 11-16-11-32 + borderTop 1px), 改前是一个 TextView 用 \n 拼。 -->
 
             <LinearLayout
 
@@ -431,53 +293,20 @@
 
                 android:visibility="gone" />
 
-            <!-- 列头(稿 index.html:172/174/175 + :181):距支撑96/收益率66/收益比58,间距6dp,
-
-                 与行内三格逐字对齐。三列都是"列名+等宽箭头槽",箭头只填当前排序列(稿:178/330/1765) -->
+                        <!-- 列头(稿 index.html:12/14/15 + :181):距支撑96/收益率66/收益比58,间距6dp, 与行内三格逐字对齐。 -->
 
 
 
-        <!-- t126 (2) 右上 4 个状态芯片:等宽无图标(规格说是筛选器不是状态展示),
+                <!-- t126 (2) 右上 4 个状态芯片:等宽无图标(规格说是筛选器不是状态展示), 选中=主色实底白字,未选中=描边/次色。 -->
 
-             选中=主色实底白字,未选中=描边/次色。诚实性由这里承担。 -->
-
-        <!-- 墓碑 · 2026-10-14：这里原本有一条**满宽 1dp colorBorder 分隔条**（无 id 的裸 View，
-             位置在 列头 正上方）。用户实报「app 那里有条线，稿子没有」—— 真机取证：
-             该 View 的 bounds = [0,1037][1080,1040]，而候选容器 fav_sug_box 的底边正好是 1037
-             ⟹ 候选层展开时这条线**与候选卡的底边重合**，且卡只有 42..1038 宽，线满屏
-             ⟹ 卡两侧各露出一截、卡底像被横切一刀。
-             【为什么稿里没有】稿 index.html:327-331 是「搜索框 → 列头(favhead) → favList」直连，
-             中间没有任何分隔条；A 版原型的候选卡下面接的也是 `.list`（`.list-head` 只带**底线**）。
-             【为什么它是孤儿】它的来历是给**已删除的「源状态行 + 状态芯片」那块**收边
-             （那块的 fav_srcrow/fav_srcdetail 现已恒 GONE，见 FavPanel.kt 的 show(...,false)）。
-             源行没了，这条线就只剩"压在候选卡底边上"这一个可见后果 ⟹ 整块删除，不留死代码。
-             ⚠ 列头**自己的底线**（fav_row_line，运行时 y=1125-1127）**不动** —— 那条稿里有。 -->
+                <!-- 墓碑 · 2026-10-14：这里原本有一条**满宽 1dp colorBorder 分隔条**（无 id 的裸 View， 位置在 列头 正上方）。 -->
 
 
 
 
             </LinearLayout>
 
-            <!-- ⚠⚠ 2026-10-28 t2 · **候选浮层搬出搜索卡**（改前是卡的子节点 = 稿点名的「卡中卡」）。
-                 稿件：四屏-自选页.html:60-73 `.fav-sug`；裁定原话（:61-64）「候选菜单保留『悬浮感』，
-                 但必须是**独立一层**，不许再套在搜索卡的圆角盒子里 …… DOM 上移到搜索卡之外，
-                 单独成卡（surface + r-card + elev-2 + 发丝），左右各内缩一档，视觉上从搜索框下方
-                 垂下来、覆盖在列表之上」。
-                 本层属性（逐值对稿）：
-                   · 卡面 = @style/Widget.GridCalc.Card（colorCard + 1dp colorBorder + r12）
-                   · 外缩 = space_2：页面列 space_2 + 本层 space_2 = 离屏边 16dp
-                     （搜索卡是 8dp：页面列 space_2 + 卡 0 ⟹ 候选层比搜索卡窄一档，稿 :67
-                      `margin: sp-2 sp-2 0`）
-                   · 顶距 = space_2（稿同处的 margin-top）；搜索卡的下沿空间由它的 paddingBottom(sp-2) 给
-                   · 抬升 = **8dp 显式覆盖**（用户 2026-10-14 裁定「太淡了加浓加浓」；它是显式属性，
-                     盖住 style 的 elev_1，**不许动**。稿的 elev-2 见 theme.css:123 与 :66-73）
-                   · clipToOutline：把运行时加进来的结果列表裁到 r12 圆角里
-                 墓碑 · 顶边「1dp 主色发丝」(fav_sug_accent) 随卡中卡一起下线：它当年的判据是
-                 「在搜索卡内部标出这是查询结果层」；独立成层后边界由卡面自己的 1dp colorBorder
-                 发丝承担，稿的 `.fav-sug` 也只有这一圈 border、没有主色条（四屏-自选页.html:66-73）。
-                 ⚠ 本层**不挂**任何 touch/clickable/descendantFocusability 属性：手势拦截归
-                   FavPanel.sugScroll（2026-10-11 用户报「候选列表无法滑动」的修法，见那里的注释）。
-                 ⚠ 高度动画仍归 sugScroll（FavPanel.animateSugHeight），本层只当外壳。 -->
+                        <!-- 2026-10-28 t2 · **候选浮层搬出搜索卡**（改前是卡的子节点 = 稿点名的「卡中卡」）。 -->
             <LinearLayout
 
                 android:id="@+id/fav_sug_box"
@@ -502,9 +331,7 @@
 
                 android:visibility="gone" />
 
-            <!-- 设计稿 .fav-rule：搜索/候选层与列表之间只留间距（稿 :104 `.fav-rule { margin: sp-2 0 0 }`）。
-                 ⚠ 2026-10-28 t2：高度 space_5(20dp) → space_2(8dp)；方向 B 不用发丝做组间分隔，
-                   原来那条 20dp 是 v1「搜索块 ↔ 卡片列表」的分组距，列表改平铺后按稿收到 8dp。 -->
+                        <!-- 设计稿 .fav-rule：搜索/候选层与列表之间只留间距（稿 :104 `.fav-rule { margin: sp-2 0 0 }`）。 -->
              <Space
 
                  android:id="@+id/fav_rule"
@@ -514,24 +341,7 @@
                  android:layout_height="@dimen/space_2" />
 
 
-            <!-- ⚠⚠ 2026-10-28 t2 · 表头 = **平铺行**（去卡片化）+ **四等分列网格**。
-                 稿件：四屏-自选页.html:106-121 `.fav-head` / `.fav-grid`
-                   `.fav-head { padding: sp-3 sp-1 sp-2; background: transparent; border-radius: 0;
-                                border-bottom: hairline solid border; box-shadow: none }`
-                   `.fav-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr));
-                                column-gap: 0 }`
-                 ⟹ 本行：外缩=0（页面列 space_2 已给）、左右内边距=space_1、上下内边距照旧 space_3 / space_2；
-                   底色不再由 Kotlin 的 headBg() 拼（那段已删），改用 @drawable/fav_row_line
-                   （透明底 + 底边 1dp colorBorder —— 正是稿的 border-bottom）；
-                   阴影 elevation 回 0（XML 默认值，稿 box-shadow: none）。
-                 ⚠ 列网格：**四个子项都是 0dp + weight=1**，与行内 FavPanel.gridColLp() 是同一份几何
-                   （稿的 repeat(4,minmax(0,1fr))）⟹「表头 ⟷ 行内右缘逐像素相等」这条不变量由同一套
-                   等分保证，不再靠「定死 88/88/76/56 + 三条 space-between 间隙」（v2 稿 GRIDR，
-                   随 Oct-28 稿的等分网格整体退役）。
-                 ⚠ 列表也不再是卡片/分片：稿把列头与每行都做成透明底 + 无圆角 + 无阴影 +
-                   行间 1dp 发丝（:143-149 + theme.css:466-467）。改前那套「列头带=首片(上圆角)、
-                   行=中片/末片(下圆角)、elev_row 抬升、末片 outline」随卡片一起退役
-                   （Kotlin 侧 sliceBg / headBg / applyLastRowOutline 三处已删，见 submitRows 的注释）。 -->
+                        <!-- 2026-10-28 t2 · 表头 = **平铺行**（去卡片化）+ **四等分列网格**。 -->
             <LinearLayout
 
         android:id="@+id/fav_head"
@@ -551,13 +361,11 @@
                 android:paddingRight="@dimen/space_1"
                 android:paddingBottom="@dimen/space_2">
 
-                <!-- 稿 v2.html:1021 「名称」列名：T.note(12px) / var(ink3)（变量名的两个前导减号在 XML 注释里不可写）。
-                     横向内边距 16dp 与行容器(稿 v2.html:1189 padding '13px 16px 14px')相同，
-                     首列才逐像素对齐。⚠ 刻意不加 @+id/：静态文案，无 findViewById 绑定。 -->
+                                <!-- 稿 v2.html:1021 「名称」列名：T.note(12px) / var(ink3)（变量名的两个前导减号在 XML 注释里不可写）。 -->
                 <TextView
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
+                    android:layout_weight="2"
                     android:text="品种"
                     android:textColor="?attr/colorFaint"
                     android:textStyle="bold"
@@ -595,7 +403,7 @@
 
                 <Button
 
-                    android:id="@+id/fav_sort_gain"
+                    android:id="@+id/fav_sort_step"
 
                     android:layout_width="0dp"
 
@@ -613,86 +421,27 @@
 
                     android:minWidth="0dp"
 
-
-
                     android:paddingLeft="0dp"
 
                     android:paddingRight="0dp"
 
-                    android:text="收益率 ▲▼"
+                    android:text="步长阈值 ▲▼"
 
                     android:textColor="?attr/colorFaint"
 
                     android:textSize="@dimen/fs_note" />
 
-                <Button
-
-                    android:id="@+id/fav_sort_ratio"
-
-                    android:layout_width="0dp"
-
-                    android:layout_weight="1"
-
-                    android:layout_height="wrap_content"
-
-                    android:background="@android:color/transparent"
-
-                    android:gravity="end|center_vertical"
-
-                    android:maxLines="1"
-
-                    android:minHeight="0dp"
-
-                    android:minWidth="0dp"
+                                <!-- 墓碑 · 2026-11-26 用户裁定「自选页只保留距支撑」： 「收益率」「距离比」两个排序列头按钮整体退役（连同行内那两格）， 现役排序列为「距支撑」「步长阈值」； -->
 
 
-
-                    android:paddingLeft="0dp"
-
-                    android:paddingRight="0dp"
-
-                    android:text="距离比 ▲▼"
-
-                    android:textColor="?attr/colorFaint"
-
-                    android:textSize="@dimen/fs_note" />
 
             </LinearLayout>
 
-        <!-- ⚠ 2026-10-03「为什么一个到边，一个没到」—— 真正的原因与两次走错的弯路：
+                <!-- 2026-10-03「为什么一个到边，一个没到」—— 真正的原因与两次走错的弯路： 【稿的做法】自选屏的滚动容器是**零内边距**的（v2.html:1610）， WatchRow 外层 div 的 borderBottom 挂在*… -->
 
-             【稿的做法】自选屏的滚动容器是**零内边距**的（v2.html:1610），
-             WatchRow 外层 div 的 borderBottom 挂在**零内边距**的块上（v2.html:923），
-             文字靠内层 div 的 '13px 16px' 内缩（:924）。
-             ⟹ 稿的规则是「**线通栏 0→393 + 文字内缩 16px**」。
+                <!-- 2026-10-06 RecyclerView 回退为 LinearLayout。 -->
 
-             【App 原状】本容器 paddingStart/End=space_4，把 fav_head / fav_list 整个
-             切在 16dp→screen−16dp ⟹ 线到不了边。像素实测：所有横线 x=44..1035。
-
-             【弯路一】先用 layout_marginStart/End=-16dp 想抵消容器外缩。
-               uiautomator 报 fav_head bounds 变成 0..1080，**看起来成了**，
-               但红色背景实测绘制区仍是 x=44..1035 —— 负 margin 在这里没生效，
-               而 uiautomator 的 bounds 会误导人。**别再信它的负 margin 情形。**
-             【弯路二】怀疑是「线内缩 + 文字内缩」两重叠加，把 FavPanel 的 ph 撤成 0，
-               结果文字贴到线左端，视觉上更像线通到了边。已改回 16dp。
-
-             【正解】本容器 padding 改 0（它只包搜索块/分隔线/列头/列表四样，
-             fav_empty / fav_errhead / fav_skel / fav_stateline / fav_count 都是它的
-             **兄弟**不在里面，动它不会误伤那些状态页），
-             内缩各自承担：
-               搜索添加 / fav_search → marginStart/End=space_4
-               fav_head             → paddingLeft/Right=16dp
-               行(FavPanel ph)      → paddingLeft/Right=16dp
-             ⟹ 分隔线与所有行线自动通栏，文字仍内缩 16px，与稿一致。 -->
-
-        <!-- ⚠ 2026-10-06 RecyclerView 回退为 LinearLayout。
-             实测：12 个品种进存储，只画出 6 个，RV 高度正好一屏——嵌在 ScrollView
-             里的 RecyclerView 只量出一屏的高度，剩下的行根本不创建、滑也滑不出来。
-             RecyclerView 不能这么用（标准反模式）。点击保证从来靠的是监听挂法
-             （行根监听 + 子控件不接管），不在容器，换回 LinearLayout 全部保留。 -->
-
-        <!-- r9（2026-10-20）：fav_list 删掉原来的档外顶部外边距 —— 稿 四屏-自选页.html:95-99 + :118-123
-             头带与行片之间无 gap（本是一张连体卡），原外边距把一张卡拆成两张。 -->
+                <!-- r9：fav_list 删掉原来的档外顶部外边距 —— 稿 四屏-自选页.html:95-99 + :118-123 头带与行片之间无 gap（本是一张连体卡），原外边距把一张卡拆成两张。 -->
         <LinearLayout
 
             android:id="@+id/fav_list"
@@ -713,13 +462,11 @@
 
     
 
-        <!-- t131 按稿 ScreenList(L415-457)加的四种状态内容。全部默认 GONE,由 Kotlin 推导状态后切换。
-
-             ① empty ② load 8 骨架行 ③ err 头 ④ StateLine(仅 st!=ok)。 -->
+                <!-- t131 按稿 ScreenList(L415-45)加的四种状态内容。全部默认 GONE,由 Kotlin 推导状态后切换。 -->
 
 
 
-        <!-- ① empty:自选为空 -->
+                <!-- ① empty:自选为空 -->
 
         <LinearLayout
 
@@ -783,7 +530,7 @@
 
 
 
-        <!-- ③ err:行情源不可达(文案由代码填真实时刻与小时数) -->
+                <!-- ③ err:行情源不可达(文案由代码填真实时刻与小时数) -->
 
         <LinearLayout
 
@@ -841,14 +588,7 @@
 
 
 
-        <!-- ② load:8 个骨架行(块宽 150-i*8 递减;下方两块 20dp)
-             ⚠ 2026-10-28 t2：骨架行跟真行一起改刻度 —— 每片的左右内边距 space_4 → space_1，
-                而本容器又**不在**页面列里（它是 L127 的子节点，与页面列 L154 平级）⟹ 本容器
-                自己补 space_2，骨架的文字/色块才与真行的 12dp 基线对齐（8+4）。
-                数值骨架高 20dp → 16dp：距支撑列的字号收到 fs_title(16sp) 后，色块高度跟着收。
-                ⚠ 已知残差：骨架的底线是行容器**内**的子 View（内缩 4dp），真行的线是行根背景
-                  （满幅）⟹ 加载态那几行的线端比真行短 4dp。加载态是瞬态、不进基线截图，不再为它
-                  重搭结构。 -->
+                <!-- ② load:8 个骨架行(块宽 150-i*8 递减;下方两块 20dp) 2026-10-28 t2：骨架行跟真行一起改刻度 —— 每片的左右内边距 space_4 → space_1， 而本容器又**不在**页面列里（它是 L… -->
         <LinearLayout
 
             android:id="@+id/fav_skel"
@@ -1285,7 +1025,7 @@
 
 
 
-        <!-- ④ StateLine(仅 st!=ok):err 墨色+「!」;warn 主色+「▲」 -->
+                <!-- ④ StateLine(仅 st!=ok):err 墨色+「!」;warn 主色+「▲」 -->
 
         <LinearLayout
 
@@ -1340,7 +1080,7 @@
 
         </LinearLayout>
 
-        <!-- 列表区按设计稿 .fav-rows flex:1 撑开剩余高度，统计卡固定在屏底。 -->
+                <!-- 列表区按设计稿 .fav-rows flex:1 撑开剩余高度，统计卡固定在屏底。 -->
          <Space
 
              android:id="@+id/fav_footer_spacer"
@@ -1351,34 +1091,7 @@
 
              android:layout_weight="1" />
 
-         <!-- t8 照稿 A1③：屏底「距支撑 实时 N / 无源 N」计数行。
-             稿 v2.html:1641-1644 逐字:
-               <div className="num" style={{fontSize:T.note,color:'var(ink3)',padding:'0 16px 8px',flexShrink:0}}>
-                 距支撑 实时 {liveN} / 无源 {noneN}{waitN?' · 待算 '+waitN:''}
-               </div>
-             ⟹ 位置：在状态行(④ StateLine)**之后**、Tabs 之前 —— 本布局里 fav_stateline 之后就是屏底，
-                与稿的顺序一致。样式：12px / ink3 / 左右 16px / 下 8px。
-             ⚠ 稿把它**常驻**渲染（不受 st!=='ok' 那个条件管），所以这里 visibility 默认 VISIBLE，
-                由 FavPanel.repaint() 每次重绘时改文字。
-             ⚠ 稿为什么只要这两个数：v2.html:1589-1592 的原话 ——「依据是用户那句『为什么都是显示没更新』
-               ——他要的是答案，而答案就是这两个数。刻意不加：汇率数值与来源、快照取自时刻、
-               『点任意一行即…』等任何解释与操作指引。数字不是解释，解释才是。」
-             ⚠ 第三个数「待算」在稿里是条件显示（waitN 为 0 就不出现），见 Kotlin 侧同款注释。 · 2026-10-21 t67 按稿返工：本行 layout_marginTop 由 space_2(8dp) 改为 space_4(16dp)，出处 = 稿 .fav-foot 的 margin-top = 变量 sp-4（四屏-自选页.html:163-166；同文件 :34 的 .fav-search 也是 sp-4，引用须带锚区分）。
-
-             ⚠ 2026-10-28 t2 · **摘掉 `style="@style/Widget.GridCalc.Card"`，改为平铺**：
-               稿 `.fav-foot { margin-top: sp-2; padding: sp-2 sp-1 }` 与 `.fav-foot__txt`
-               （四屏-自选页.html:200-209）—— 透明底、无边框、无圆角、无抬升；
-               改前挂着 Card style（卡面 + elev_1 + r12），与稿不符。
-               本行在页面列**之外**（它是外层 L127 的子节点，不享页面列的 space_2），
-               故左右自留 space_2 + space_1 = 12dp，与列表文字的 12dp 基线对齐。
-
-             ⚠ 2026-10-28 t11 · **字色由 colorFaint 改为 colorSub**（= 稿的 ink-sub）：
-               稿是两层（四屏-自选页.html:205-210）——
-                 `.fav-foot__txt` 的 color = ink-sub  ⟹ 本行 textColor = ?attr/colorSub
-                 `.fav-foot__n` 的 color = ink、font-weight = 600 ⟹ 三个数字由
-                   FavPanel.paintCountLine() 用 span 套 colorInk + Inter SemiBold（不写在这里）。
-                 （稿里是 CSS 变量写法，变量名的两个前导减号在 XML 注释里不可写，故只写变量名。）
-               改前整串 colorFaint（比稿的 ink-sub 更淡，数字也没有提亮）⟹ 与稿不符。 -->
+                  <!-- t8 照稿 A1③：屏底「距支撑 实时 N / 无源 N」计数行。 -->
         <TextView
 
             android:id="@+id/fav_count"

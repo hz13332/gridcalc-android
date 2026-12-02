@@ -2,6 +2,8 @@ package cn.gridcalc.gridcalc
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MktDataAliasTest {
@@ -22,6 +24,24 @@ class MktDataAliasTest {
         val canonical = MktData.MktCache.key("NG00Y", "M", 20)
         val legacy = MktData.MktCache.key("NG=F", "M", 20)
         assertEquals(canonical, legacy)
+    }
+
+    @Test
+    fun mktCachePromotesHotEntryBeforeEviction() {
+        val field = MktData.MktCache::class.java.getDeclaredField("map").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val map = field.get(MktData.MktCache) as MutableMap<String, Any>
+        synchronized(MktData.MktCache) { map.clear() }
+        try {
+            val keys = (0..40).map { MktData.MktCache.key("TEST_CACHE_$it", "D", 1) }
+            keys.take(40).forEach { MktData.MktCache.put(it, emptyList()) }
+            assertNotNull(MktData.MktCache.getSnapshot(keys.first()))
+            MktData.MktCache.put(keys.last(), emptyList())
+            assertNotNull(MktData.MktCache.getSnapshot(keys.first()))
+            assertNull(MktData.MktCache.getSnapshot(keys[1]))
+        } finally {
+            synchronized(MktData.MktCache) { map.clear() }
+        }
     }
 
     @Test

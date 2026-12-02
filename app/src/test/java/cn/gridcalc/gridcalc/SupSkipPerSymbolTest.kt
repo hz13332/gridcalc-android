@@ -7,12 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 「跳过第一支撑」按品种独立（R4，规格 `_verify_shots/_sup_skip/spec-symbol.md` §6）。
- *
- * 纯 JVM：用 [FakePrefs] + `android.test.mock.MockContext` 覆盖持久化层，不依赖设备/网络。
- * 设备证据（重启保持、换品种同步、自选两行）另见 `_verify_shots/_sup_skip/implementation-symbol.md`。
- */
+/** 「跳过第一支撑」按品种独立：[FakePrefs] + MockContext 覆盖持久化层，纯 JVM。 */
 class SupSkipPerSymbolTest {
 
     // ── SharedPreferences 内存实现（Editor 合并写入，apply/commit 同效） ─────────────────────
@@ -131,7 +126,6 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun keyOfUsesCanonicalAliases() {
-        // T7：唯一规范函数 canonicalSym（NG/NATGAS/NG=F→NG00Y；GC=F；000660）。
         assertEquals("mkt_skip_sup1_NG00Y", SupSkip.keyOf(" ng=f "))
         assertEquals(SupSkip.keyOf("NATGAS"), SupSkip.keyOf("ng"))
         assertEquals("mkt_skip_sup1_GC=F", SupSkip.keyOf("gc=f"))
@@ -156,7 +150,6 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun perSymbolIndependentAndDefaultFalse() {
-        // T1/T2/T6：A 开 B 关；拨 A 不影响 B；未知/空品种 false；空品种不落键。
         val (p, c, _) = fresh()
         val a = "ZZTEST_A"
         val b = "ZZTEST_B"
@@ -176,7 +169,6 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun persistenceAcrossNewProcess() {
-        // T3：set 后换新 Context（模拟重启）restore，各自保持。
         val p = FakePrefs()
         val c1 = FakeCtx(p)
         SupSkip.restore(c1)
@@ -190,7 +182,6 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun migrationMovesLegacyTrueToLastSymbolOnly() {
-        // T4/T12：legacy=true + mkt_last_sym=A → 同一 Editor 写 A + 删 legacy；B 不产生 true。
         val p = FakePrefs()
         p.data["mkt_skip_sup1"] = true
         p.data["mkt_last_sym"] = "ZZTEST_MIG"
@@ -200,7 +191,6 @@ class SupSkipPerSymbolTest {
         assertFalse(SupSkip.current("ZZTEST_OTHER"))
         assertFalse("legacy 必须删除", p.data.containsKey("mkt_skip_sup1"))
         assertEquals("一次 restore 只开一个 Editor（put+remove 原子）", 1, p.editorCalls)
-        // 幂等：再 restore 不应再写任何键（旧键已不存在，连空 Editor 都不开）。
         SupSkip.restore(FakeCtx(p))
         assertTrue(SupSkip.current("ZZTEST_MIG"))
         assertFalse(p.data.containsKey("mkt_skip_sup1"))
@@ -209,7 +199,6 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun migrationDropsLegacyWithoutFanout() {
-        // T5：legacy=false 或 last 空 → 全 false，只删 legacy，不产生任何 per-symbol true。
         val p = FakePrefs()
         p.data["mkt_skip_sup1"] = false
         SupSkip.restore(FakeCtx(p))
@@ -237,8 +226,7 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun migrationSurvivesLastReadException() {
-        // R4-M1：仅 getString 抛（getBoolean/contains 正常）→ last 按空串，仍删 legacy；
-        // restore 不抛、不产生任何 per-symbol true、current(last) 为 false。
+        // 仅 getString 抛（getBoolean/contains 正常）→ last 按空串，仍删 legacy，restore 不抛。
         val p = FakePrefs()
         p.data["mkt_skip_sup1"] = true
         p.data["mkt_last_sym"] = "ZZTEST_LAST"
@@ -252,7 +240,6 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun readAndWriteFailuresDoNotCrash() {
-        // T13：读异常 false；写异常不抛（不回滚 UI 的既有取舍）。
         val p = FakePrefs()
         val c = FakeCtx(p)
         SupSkip.restore(c)
@@ -267,7 +254,6 @@ class SupSkipPerSymbolTest {
 
     @Test
     fun perSymbolKeyDiffersOnlyBySymbol() {
-        // T8 键层：A/B 键不同；开态后缀只加在末尾（FavDist 键由 FavDistKeyTest 钉死）。
         val a = SupSkip.keyOf("ZZTEST_K1")
         val b = SupSkip.keyOf("ZZTEST_K2")
         assertTrue(a != b)

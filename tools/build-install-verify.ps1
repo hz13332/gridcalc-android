@@ -20,7 +20,9 @@
 #   .\tools\build-install-verify.ps1 -SkipBuild                # 不构建，只装机+抓图
 #
 # 产物：
-#   APK   app/build/outputs/apk/<variant>/app-<variant>.apk
+#   APK   路径**不写死**：根 build.gradle.kts 的 ascii-build 规则会把构建目录重定向到
+#         工作区的 .gc-build-cache\gradle\<project>，脚本向 Gradle 要 buildDir 再定位
+#         （<buildDir>\outputs\apk\<variant>\app-<variant>.apk）
 #   证据  _verify_shots/<Tag>NN_<页面>.png / .xml
 #
 param(
@@ -73,15 +75,44 @@ $adb = Join-Path $sdk 'platform-tools\adb.exe'
 Say "SDK = $sdk"
 
 # ---- 3. 构建（工程自己的 wrapper = AS 的引擎）----
+$buildOut = @()
 if (-not $SkipBuild) {
     $task = ':app:assemble' + $Variant.Substring(0, 1).ToUpper() + $Variant.Substring(1)
     Say "构建：.\gradlew.bat $task --console=plain"
-    & (Join-Path $root 'gradlew.bat') $task --console=plain
-    if ($LASTEXITCODE -ne 0) { throw "构建失败（exit $LASTEXITCODE）" }
+    $buildOut = @(& (Join-Path $root 'gradlew.bat') $task --console=plain 2>&1)
+    $buildExit = $LASTEXITCODE
+    $buildOut | ForEach-Object { Write-Host $_ }
+    if ($buildExit -ne 0) { throw "构建失败（exit $buildExit）" }
 }
 
-$apk = Join-Path $root "app\build\outputs\apk\$Variant\app-$Variant.apk"
-if (-not (Test-Path $apk)) { throw "找不到 APK：$apk" }
+# ---- 3.1 定位 APK：构建目录**会被重定向**，写死 app\build 一定找不到 ----
+#   根 build.gradle.kts 的 ascii-build 规则：产物落在 <工作区>\.gc-build-cache\gradle\<project>
+#   （中文工程路径下 @argfile 的编码会坑死 Paparazzi，才做了这次重定向）。
+#   单一事实来源 = Gradle 本尊：先从构建日志里抓它自己打的 [ascii-build] 映射；
+#   抓不到（例如 -SkipBuild）再问 :app:properties；最后才退回经典 app\build 路径。
+$apk = $null
+$appBuildDir = $null
+foreach ($l in $buildOut) {
+    if ("$l" -match '\[ascii-build\]\s*:app\s*->\s*(.+?)\s*$') { $appBuildDir = $Matches[1]; break }
+}
+if (-not $appBuildDir) {
+    $props = @(& (Join-Path $root 'gradlew.bat') -q :app:properties --console=plain 2>$null)
+    foreach ($l in $props) {
+        if ("$l" -match '^buildDir:\s*(.+?)\s*$') { $appBuildDir = $Matches[1]; break }
+    }
+}
+if ($appBuildDir) {
+    $cand = Join-Path $appBuildDir "outputs\apk\$Variant\app-$Variant.apk"
+    if (Test-Path $cand) { $apk = $cand }
+}
+if (-not $apk) {
+    $classic = Join-Path $root "app\build\outputs\apk\$Variant\app-$Variant.apk"
+    if (Test-Path $classic) { $apk = $classic }
+}
+if (-not $apk) {
+    throw "找不到 APK（buildDir=$appBuildDir；期望 outputs\apk\$Variant\app-$Variant.apk）"
+}
+Say "构建目录 = $appBuildDir"
 $apkItem = Get-Item $apk
 Say "APK = $($apkItem.FullName)"
 Say "      $($apkItem.LastWriteTime)  $([math]::Round($apkItem.Length/1KB)) KB"

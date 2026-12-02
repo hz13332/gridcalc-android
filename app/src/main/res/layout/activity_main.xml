@@ -5,68 +5,15 @@
     android:background="?attr/colorCanvas"
     android:orientation="vertical">
 
-    <!-- 内容区 -->
+        <!-- 内容区 -->
     <FrameLayout
         android:id="@+id/body"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
 
-        <!-- 底部 Tab：t130 按稿 L240-249 重做 —— 4 个 tab、**纯文字无图标**。
-         原 tab_fav/tab_calc/tab_setup 三个图标 ImageView 已**解绑**(从本布局移除),
-         对应 drawable 文件**保留未删**(t108 禁令:只解绑不删资源)。
-
-         ⚠⚠ 2026-10-16 t59 · **执行用户改判（M6 · 方向 B §2.4-3.1）**：
-           2026-10-03 的裁定是「顶条由 44% 居中 → **整条铺满 tab 宽**的上划线」
-             （用户原话「为什么行情上面的紫色条不一样，我需要覆盖在上划线的形式」）；
-           **2026-10-16 用户明确改判为「主色浅底药丸 + 主色字」** ⟹ 上划线整条退役，
-           四个 `tab_*_bar` 由「1.9dp 整条线」改为「space_7(32dp) 药丸」，底 = @drawable/tab_pill。
-           旧注释里那句「整条铺满」是**已失效的裁定**，不要再照它改回去。
-
-         本轮的几何（方向 B 的 item = padding 10/8/12 + 药丸 = 内容盒；App 侧就近吸到 space_* 档）：
-           · 宿主 FrameLayout：paddingTop = space_2(8dp)、左右 = space_2(8dp)、paddingBottom = space_3(12dp)
-             ⟹ 内容盒 = tab 宽 − 16dp、高 32dp —— **等价于原型 `background-clip: content-box` 的意图**；
-             ⚠ 这里**必须写四个方向属性**，不能写 `android:padding` 简写 + `paddingBottom` 覆盖 ——
-               实测本 SDK 里简写**反而盖掉** paddingBottom（装机反解出下内边距 8dp 而不是 12dp），
-               与「文件说 12、实际 8」那种「两套真相」同病，故一律写全四个方向。
-           · 药丸（`tab_*_bar`）：layout_height = space_7(32dp)、layout_width = match_parent
-             （宽度由宿主 padding 声明式给，**不再需要 syncTabBars() 算 44%**）、layout_gravity = center；
-           · 标签：去掉自身的 paddingTop（旧值 12.4dp 档外），改由宿主 padding 统一给
-             ⟹ 标签与药丸**同心**，且文字位置与改前只差 0.8dp（实测 23.2dp → 24.0dp）。
-           · 药丸**声明在标签之前**（FrameLayout 里后声明的盖在上面）⟹ 药丸在文字下面，不是盖住文字。
-           · 1.9dp / 12.4dp / 14.3dp 三个**档外值全部收进 space_* 档**（t55 的 O4 那条）。
-         点击区域与等分关系不变：FrameLayout 仍是 layout_weight=1、仍整块可点。
-
-         ⚠⚠ 2026-10-19 r8 · **X-1 破例值登记（三处登记之① = 本注释）**：
-           药丸 layout_height = **39dp**、宿主 paddingTop = **10dp** —— 这两个值是
-           **7 档刻度（4/8/12/16/20/24/32）之外的破例值**；依据与理由逐条如下，**不要再「就近吸档」**：
-             · 稿 `theme.css:351-371`（下称稿）：`.gc-tabbar` min-height 61px、`.gc-tabbar__item`
-               `padding: 10px 8px 12px` + `background-clip: content-box` ⟹ 药丸 = 61 - 10 - 12 = **39px**
-               = 39px ⟹ **39dp**；项 paddingTop = 10px ⟹ **10dp**（R-1 全线 1:1，×0.9539 折算口径已作废）。
-             · **吸档在本例物理上不可行**：7 档最大就是 32dp，吸到 32dp = 改前的值 = X-1 报的差异本身
-               （「药丸 32dp vs 稿 38/39px」）⟹ 吸档等于不修。
-             · 底栏本来就被排除在档位扫描之外：稿 `theme.css:34-37` 与 `:263-267` 逐字把
-               `.gc-status / .gc-tabbar / .gc-navbar / .gc-theme-toggle` 及其后代排除在档位扫描外
-               （按真机尺寸取值）；`设计语言.md:120-129` 把底栏列进「设备框几何」表（几何真值，不是间距刻度）。
-             · 与本仓既有原则同源：`values\dimens.xml:56-60` 逐字「几何真值**不属视觉 token**」。
-             · 与本轮文件归属一致：`dimens.xml`（含 `values-night`）本轮只归计算组写 ⟹ 跨屏组只能用
-               **行内字面量**（即本文件），正好落在「破例 + 登记」这条路上。
-           三处登记 = ① 本注释；② `细节修复需求-r8_20261019.md` §3-①（四条理由原文）；
-             ③ `values\dimens.xml` 的几何真值段（**本轮由计算组代写**，跨屏组不碰该文件）。
-           ⟹ 期望项自身高 = 10 + 39 + 12 = **61dp** = 稿 61px ✓（1:1 之后一字不差）；
-             `tabbar` 的 `minHeight="61dp"` 保留（= 稿 `gc-tabbar-h` 变量 61px 的逐值）。
-           ⚠ 尺寸口径：底栏项**自身高** = 项 padding + 药丸；`tabbar` 容器在真机上另有
-             **24dp navigation bar inset padding**（edge-to-edge），**不计入项高** —— 别把它算进去。
-
-         ⚠ 2026-10-19 r8 · **X-2**：四处标签 `textSize` 由 `fs_title`(16sp) 改 **`fs_note`(12sp)**
-           （稿 `theme.css:361` `.gc-tabbar__item { font-size: var(fs-note) }`；`:184` 该变量 = **12px**，
-           字号 1:1 ⟹ 12sp）。16sp 是 t59 的遗留。映射表 §3 规则 23 原判「字号 ✅」**不成立**，
-           已回写为「字号 + 内边距两处偏差」（见 `方向B落点映射表_20261016.md` §3 规则 23）。 -->
-    <!-- t350 稿 L243: tabbar 顶条 1px。底色换成了 @drawable/tabbar_top_line ——
-         那个 drawable 是 layer-list, **自带 colorCanvas 底层**, 所以这一处是
-         **替换**原来的 android:background="?attr/colorCanvas", 不是叠加。
-         t349 之前这条线是 MktPanel 在运行时 findViewById 挂上去的(tabbar 是四页
-         共用的全局 View, 样式不该挂在行情页的类里), 本条把它归位到布局。 -->
+                <!-- 底部 Tab：t130 按稿 L240-249 重做 —— 4 个 tab、**纯文字无图标**。 -->
+        <!-- t350 稿 L243: tabbar 顶条 1px。 -->
     <LinearLayout
         android:id="@+id/tabbar"
         android:layout_width="match_parent"
@@ -83,7 +30,7 @@
             android:paddingEnd="@dimen/space_2"
             android:paddingTop="10dp"
             android:paddingBottom="@dimen/space_3">
-            <!-- 药丸（沿用既有 id，不新增 view）：选中时 paintTabs() 换成 @drawable/tab_pill。 -->
+                        <!-- 药丸（沿用既有 id，不新增 view）：选中时 paintTabs() 换成 @drawable/tab_pill。 -->
             <View
                 android:id="@+id/tab_fav_bar"
                 android:layout_width="match_parent"

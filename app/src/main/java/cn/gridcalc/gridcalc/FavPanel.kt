@@ -14,7 +14,6 @@ import android.text.Spanned
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
-import android.text.style.SuperscriptSpan
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -30,51 +29,37 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
-// ---------- 自选收藏 · 存储层(对标稿子localStorage gc_fav) ----------
+// ---------- 自选收藏 · 存储层 ----------
 
 data class FavItem(val s: String, val t: String)
 
-// 稿§2/§3:行的记录侧元数据(该品种最新一条),重绘装配、刷新时按需重算收益比
-private data class RowMeta(val gain: Double?, val net: Double?, val gts: String)
+private data class RowMeta(val gain: Double?)
 
 object FavStore {
     private const val PF = "gridcalc_fav"
     private const val KEY = "gc_fav"
     private const val SORTKEY = "gc_favsort"
 
-    /**
-     * Screen symbols keep the canonical code; A-share exchange prefixes remain visible.
-     * HK numeric symbols keep their entered width, while Tencent padding is transport-only.
-     */
+    /** 屏显符号走 canonicalSym：A股交易所前缀可见，港股宽度不补零。 */
     fun displaySym(s: String): String = MktData.canonicalSym(s)
 
-    /**
-     * 记录里的类型一律**按现役 symType 重算**（唯一真源）。
-     *
-     * A/H types were stored by older versions and are active again after the Tencent source restore.
-     * Canonicalize against current symType so legacy and newly added favorites use the same market.
-     */
+    /** 类型按现役 symType 重算（唯一真源）：A/H 旧值与空值归一，其余原样保留。 */
     private fun normType(canonical: String, t: String): String {
-        // 只归一**已知的旧值**与空值：其余类型原样保留（未来枚举/测试样例不受影响）。
         if (t == "hk" || t == "ashare") return MktData.symType(canonical)
         if (t.isEmpty()) return MktData.symType(canonical)
         return t
     }
 
     fun tag(t: String): String = when (t) {
-        // A/H are supported Tencent-backed markets; show localized badges rather than enum values.
         "hk" -> "港股"
         "ashare" -> "A股"
         "crypto" -> "币"
-        // ⚠ t8 照稿 A1②：这里喂的是**徽章**，稿的徽章用词是「贵金」。
-        //   稿 v2.html:133 `{sym:'XAUUSD', badge:'贵金', …}` 逐字；
-        //   稿 v2.html:145 的注释也写明「新稿用词 `贵金`（截断词），不是「贵金属」」。
+        // 徽章用词「贵金」，不是「贵金属」。
         "gold" -> "贵金"
         "silver" -> "贵金"
         "stock" -> "美股"
         "cmdty" -> "商品"
         "kr" -> "韩股"
-        // Unknown unsupported formats use the explicit "不支持" badge.
         "unsupported" -> "不支持"
         else -> t
     }
@@ -82,10 +67,8 @@ object FavStore {
     private fun prefs(c: Context) =
         c.getSharedPreferences(PF, Context.MODE_PRIVATE)
 
-    /** Normalize persisted records once, with the canonical natural-gas row preferred. */
+    /** 落盘记录归一一次；规范符号优先于别名（NG 别名让位）。 */
     internal fun canonicalItems(items: List<FavItem>): List<FavItem> {
-        // First remember exact canonical records. If an alias and NG00Y coexist, this
-        // map makes NG00Y win regardless of their order in the old JSON array.
         val preferred = LinkedHashMap<String, FavItem>()
         for (item in items) {
             val raw = item.s.trim()
@@ -124,7 +107,7 @@ object FavStore {
         return normalized.toMutableList()
     }
 
-    // v4 D10:SP 写全程 try/catch,失败降级为「本次会话内生效」,不崩
+    // 写 SP 全程 try/catch：失败降级为「仅本次会话生效」，不崩。
     private fun set(c: Context, a: List<FavItem>) {
         try {
             val j = JSONArray()
@@ -156,30 +139,25 @@ object FavStore {
         set(c, get(c).filter { it.s != canonical })
     }
 
-    // 排序模式(稿§2):三键互斥 `dist|gain|ratio` × `asc|desc`;
-    // 稿 L352-361 的排序头只有 {k, asc} 两态, 稿全文 923 行**没有 'off'**; L417-418 的比较器也永远执行。
-    // ⟹ 本函数**任何出口都不再返回 dist:off**(旧值/坏值/异常一律 dist:desc),
-    //    否则下面那个「dir==off 就整段跳过排序」的分支会被坏值误触发。
+    // 排序两键互斥 dist|step × asc|desc；任何出口都不返回 off，否则「跳过排序」分支会被坏值误触发。
     fun getSort(c: Context): String {
-        // v4 D10:SP 读 try/catch,坏值/异常一律回落 dist:desc(不再是 off)
-        val v = try {
-            // 稿 L834 useState({k:'dist', asc:false}) ⟹ 进页即按距支撑降序。
-            // 顺带把旧版存下的 "off" 和 "dist:off" 都迁成 "dist:desc": 不迁的话, 用过旧版的人
-            // 升级后仍然是"不排序", 稿的行为对他根本不生效 —— 改了一半等于没改。
-            // 依据: 稿 L352-361 的排序头是 {k, asc} 两态, 全文没有 'off' 这个状态;
-            // t241 之后 cycleSort 也只写 $col:asc / $col:desc。
-            // 但光迁旧值不够 —— 异常与坏值同样会落到下面的兜底, 所以三个出口一起收敛。
+        val raw = try {
             prefs(c).getString(SORTKEY, "dist:desc")
-                ?.let { if (it == "off" || it == "dist:off") "dist:desc" else it }
         } catch (_: Exception) {
             null
-        } ?: "off"
+        }
+        return normalizeSortKey(raw)
+    }
+
+    /** 排序键规范化（纯函数，可单测）：旧 gain:/ratio:/off 与任何坏值一律落 dist:desc。 */
+    internal fun normalizeSortKey(raw: String?): String {
+        val v = raw ?: "off"
         if (v.contains(':')) {
             val p = v.split(":")
             if (p.size == 2 &&
-                (p[0] == "dist" || p[0] == "gain" || p[0] == "ratio") &&
+                (p[0] == "dist" || p[0] == "step" || p[0] == "gain" || p[0] == "ratio") &&
                 (p[1] == "asc" || p[1] == "desc")
-            ) return v
+            ) return if (p[0] == "dist" || p[0] == "step") v else "dist:desc"
             return "dist:desc"
         }
         return when (v) {
@@ -197,146 +175,62 @@ object FavStore {
     }
 }
 
-// ---------- 自选页 · 面板接线(对标稿子page-fav/paintFav/favSearch/favDist) ----------
-// 点行直达(行情页加载),**左滑删除**,搜索精确>前缀>包含排序,
-// 已收藏剔除,＋后清场;行右距离列(距第一支撑pct+现价+涨跌色块),右上排序键循环。
-//
-// ⚠️ **2026-10-01 订正 + 实施（t45）**
-//   本块原写「删除交互 = 长按 600ms」并标着「对标稿子 touchstart 600ms」——
-//   **那句在 2026-09-30 用户裁定后已过期**：稿把删除改成了**左滑**
-//   （稿 WatchRow：`SWIPE_W=72` / `TH=24` / `SLOP=8`，注释原文「取代长按 600ms」）。
-//   2026-10-01 用户再次裁定「改成左滑」 ⟹ **App 已按裁定改成左滑**（见 `armSwipe()`），
-//   `armDelete()` 与它的 600ms 定时器**已一并删除，不是并存**（并存 = 两个手势打架）。
-//
-//   （另：本块提到的「搜索精确>前缀>包含排序、已收藏剔除、上限 12」是 **App 侧更细**的一套；
-//     稿的 `suggest()` 只有两档、上限 5、且**不**剔除。本轮迁移方向是**稿向 App 看齐**，
-//     所以这几处**不构成缺口**，别去「修」成稿那样。）
+// ---------- 自选页 · 面板接线 ----------
+// 点行直达行情页；长按行根展开行内确认条。勿加回侧滑与长按 600ms 两套手势。
+// 搜索排序：精确 > 前缀 > 包含；候选剔除已收藏、上限 12。
+
+/**
+ * 统一轮（app 唯一的出网轮次）的一个取数目标：品种 + 周期 + 根数；asRow=true 时还要在自选页画一行。
+ * 行情页与自选行都只是它的消费方，谁都不许自己再开一口。
+ */
+data class MktTarget(val sym: String, val tf: String, val n: Int, val asRow: Boolean)
 
 class FavPanel(
     private val act: MainActivity,
     page: View,
     private val mkt: MktPanel,
-    /** ⚠ 2026-10-03 用户裁定「把行情换成该交易品种的名字」⟹ 回调多带一个**显示名**。
-     *  改前只有 (String)，行情页拿到的只有代码（MU），拿不到「美光」，
-     *  顶栏只能一直写死「行情」。
-     *  ⚠ 这个名字**不是 FavItem.t** —— t 存的是「美股/币/韩股」市场标签；
-     *    中文名走 MktSuggest.favName(sym)（见 :1273 调用处）。
-     *  ⚠ 三处调用点(:684 / :1273 / :1644)都已改成双参，漏一处就编译不过。 */
+    /** 回调 (代码, 显示名)：显示名取 MktSuggest.favName(sym)，不是 FavItem.t（t 是市场标签）。 */
     private val onPick: (String, String) -> Unit
 ) {
 
     private val searchInp: EditText = page.findViewById(R.id.fav_search)
-    // ⚠ 2026-10-06 容器换回 LinearLayout（见 page_fav.xml 同日注释）：
-    //   嵌在 ScrollView 里的 RecyclerView 只量出一屏高度，12 个品种只画 6 个，
-    //   剩下根本不创建。点击保证靠监听挂法（行根监听 + 子控件不接管），与容器无关，
-    //   换回来之后全部保留。取数线一律不动。
+    // 容器用 LinearLayout：ScrollView 里的 RecyclerView 只量出一屏。点击靠行根监听，与容器无关。
     private val favList: LinearLayout = page.findViewById(R.id.fav_list)
-    // t121 修必崩 NPE(原 FavPanel.kt:203)。
-    //
-    // 原 bug：t112 我把 favSrcRoot 存成了 `fav_srcrow` **自己**，然后在
-    // t111WireSrcRow 里用 `root.findViewById(R.id.fav_srcdetail)` 去找展开明细。
-    // 但 page_fav.xml 里 fav_srcdetail(:87) 与 fav_srcrow(:50) 是**兄弟**节点，
-    // 而 View.findViewById **只在自身子树里搜** —— 于是 detail 拿到 null，
-    // 点「展开」时 :203 解引用直接 NPE 崩溃。
-    // （讽刺的是同一段里唯一写了 `?: return` 的 row 反而没事，没写保护的两个崩了。）
-    //
-    // 修法：**四个 view 一次性从 page 取出存成字段**，各自显式判空；
-    // 不再用「拿 row 当根再往下找兄弟」这种写法。**没有用 try/catch 吞异常。**
-    // t131 按稿 ScreenList 的四态视图
-    private val favListV: View? = page.findViewById(R.id.fav_list)
 
-    // t201 ⑦ 【这里原来有个 t131ErrAgeNow(), 已按稿删掉】
-    // 删的理由: 它照抄的是稿 L449 的 r={{...r, age:'旧 3 小时'}}, 而稿的 WatchRow
-    //   (L375/L378)只读 r.stale 与 r.miss, **从不读 r.age** —— 那是句死数据。
-    //   稿在 err 态下渲染出来的行【本来就没有「旧」标记】, App 却逐行加了一个,
-    //   于是真机上出现「旧 3 秒前」这种自相矛盾的说法(3 秒的数据并不旧)。
-    // 行上的真 stale 标记【没有动】, 见本文件 dc.text = if (old) ... 那处(对应稿 L375/L378)。
-    // 年龄信息也没丢: 错误头那句「以下为 HH:MM:SS 的缓存数据(N 前)。同一源不重试。」仍在,
-    //   稿就是只在横幅上说一次、不逐行重复。
-
-    /** t131 四态的当前值。行渲染要靠它决定是否加「旧 N 小时」。 */
+    /** t131 四态当前值，切换后据此重绘一次。 */
     @Volatile private var t131State: String = "ok"
     private val favEmptyV: View? = page.findViewById(R.id.fav_empty)
     private val favSkelV: View? = page.findViewById(R.id.fav_skel)
     private val favErrHeadV: View? = page.findViewById(R.id.fav_errhead)
-    private val favErrHeadDV: android.widget.TextView? = page.findViewById(R.id.fav_errhead_d)
     private val favStateLineV: View? = page.findViewById(R.id.fav_stateline)
-    private val favSlIconV: android.widget.TextView? = page.findViewById(R.id.fav_sl_icon)
-    private val favSlTxtV: android.widget.TextView? = page.findViewById(R.id.fav_sl_txt)
-    // t8 照稿 A1③：屏底「距支撑 实时 N / 无源 N」计数行（稿 v2.html:1641-1644）。
+    // 屏底「距支撑 实时 N / 无源 N」计数行。
     private val favCountV: android.widget.TextView? = page.findViewById(R.id.fav_count)
 
-    // ⚠ 2026-10-28 t2 · **列头带不再是「列表卡的首片」**（Oct-28 稿把自选列表整体去卡片化）：
-    //   稿 `.fav-head { padding: sp-3 sp-1 sp-2; background: transparent; border-radius: 0;
-    //                    border-bottom: hairline solid border; box-shadow: none }`
-    //   （四屏-自选页.html:106-115）⟹ 底色 = 透明、底线 = 1dp colorBorder、抬升 = 0。
-    //   落地：底色与底线由 page_fav.xml 的 `@drawable/fav_row_line` 给（= 透明底 + 底边 1dp
-    //   colorBorder，正是稿的 border-bottom），elevation 走 XML 默认值 0。
-    //   ⚠ 改前这里 apply { background = headBg(); elevation = elev_row } —— headBg() 已随
-    //     「列表去卡片化」删除（墓碑见 sliceBg 处），不要再把它拼回来。
-    // t8 照稿 A1·副标「N 个品种 · 全部美元口径」（见 paintFavSubtitle 的注释）。
-    private val favSubtitleV: android.widget.TextView? = page.findViewById(R.id.fav_subtitle)
+    // 列头：透明底 + 底边 1dp colorBorder（fav_row_line 给）、elevation 0；勿改回 headBg()/elev_row。
 
     private val favSrcRowV: View? = page.findViewById(R.id.fav_srcrow)
-    private val favSrcDotV: android.widget.TextView? = page.findViewById(R.id.fav_srcdot)
-    // t126:副标 + 右上 4 状态芯片 + 脚注。规格 1.1/1.2/1.6
-    // t128 (3) 汇总条三格(规格 1.2)
-    /**
-     * t128:行装配处**顺手**把汇总条要的两个数列产出来(与列表同源,不另读一遍)。
-     * `Row` 是装配函数内的局部类,不能做字段类型,所以只存数值。
-     * 语义:distPct 只放**有效有限**的距支撑(小数,0.0312 = 3.12%);
-     *      ratio 只放**有效有限且 > 0** 的收益比。
-     */
-    private val favSrcMainV: android.widget.TextView? = page.findViewById(R.id.fav_srcmain)
-    private val favSrcMoreV: android.widget.TextView? = page.findViewById(R.id.fav_srcmore)
-    // t324 #9: 从 TextView 改成 LinearLayout —— 逐腿明细要每腿一个独立行(稿 L328-340)
+    // 列头用 LinearLayout：逐腿明细每腿一行。
     private val favSrcDetailV: android.widget.LinearLayout? = page.findViewById(R.id.fav_srcdetail)
-    // 稿§2 三列头:距支撑104dp/收益率76dp/收益比62dp,与行内三格逐字对齐
+    // 现役列头：距支撑 + 步长阈值（收益率/距离比已退役）。
     private val sortDist: Button = page.findViewById(R.id.fav_sort_dist)
-    private val sortGain: Button = page.findViewById(R.id.fav_sort_gain)
-    private val sortRatio: Button = page.findViewById(R.id.fav_sort_ratio)
+    private val sortStep: Button = page.findViewById(R.id.fav_sort_step)
 
     init {
-        // 距离持久化层启动即挂上applicationContext,首帧repaint就能读到上次成功值
+        MktSuggest.attach(act)
+        // 持久化层用 applicationContext：首帧 repaint 就能读到上次成功值。
         FavDist.attach(act)
     }
 
-    // 搜索候选内联容器(2026-10-06 起取代 PopupWindow 浮层,见 page_fav.xml fav_sug_box)。
-    // 同一窗口、不抢焦点,键盘不会被收。内容超 248dp 时内部滚动(口径沿用原来浮层的)。
+    // 搜索候选用内联容器（同窗口、不抢焦点、不收起键盘）；内容超 248dp 内部滚动。
     private val sugBox: LinearLayout = page.findViewById(R.id.fav_sug_box)
-    // ⚠ 2026-10-14 候选列表改版(移植对照表 §5.2)：内边距**归零**。
-    //   现状 padding(10dp, 4dp, 10dp, 4dp) 与行自己的内边距会**双重内缩**，
-    //   候选行的横向基线对不上 fav_search 的文字基线（page_fav.xml 里那次「正解」教训同款：
-    //   容器 padding=0、各元素自己内缩）。内边距改由 sugRow 的行内左右各 space_3 承担。
+    // 候选层内边距归零，横向内缩由 sugRow 的 space_3 承担，否则与行内边距双重内缩。
     private val resultsBox: LinearLayout = LinearLayout(act).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, 0, 0, 0)
     }
-    // ⚠⚠ 2026-10-11 **用户报「自选搜索界面的候选列表无法滑动」**，根因就在下面这个手势拦截。
-    //   候选列表本身一直是能滚的（高度 248dp 封顶，见 showResults），问题是**手势到不了它**：
-    //   整页根布局是 ScrollView（page_fav.xml:3），本 ScrollView 与它**同方向**嵌在里面，
-    //   外层在 ACTION_MOVE 越过 touchSlop 时由 onInterceptTouchEvent 把整串手势抢走
-    //   ⟹ 内层收不到 MOVE，候选列表一动不动，滚的却是整页。
-    //   修法：本 ScrollView 在 ACTION_DOWN 时对**父链**调
-    //   `requestDisallowInterceptTouchEvent(true)`（沿父链上抛，根 ScrollView 的
-    //   onInterceptTouchEvent 会先看这个标记 ⟹ 它让路），UP/CANCEL 时还回去。
-    //   ⚠ 挂在 dispatchTouchEvent 而**不是** onTouchEvent：候选行（rowView）的 pick/＋
-    //     是 clickable，ACTION_DOWN 会被子 View 吃掉，onTouchEvent 根本收不到 DOWN，
-    //     标记就永远设不上（这正是「看着像没修」的坑）。dispatchTouchEvent 是每个手势
-    //     必经的入口；本重写 super 一回来就设标记，**早于任何 MOVE** —— 而父链的拦截判定
-    //     只在 MOVE 上才看这个标记（DOWN 一进来 ViewGroup 就把标记清了，DOWN 之后设依然有效）。
-    //     且只动标记、不改任何子 View 的点击/选择路径。
-    //   ✅ 2026-10-12 实机复验（emulator-5554，本 APK 由工作树现装）：
-    //     · query=A（候选多于 4 行：AAPL/AMZN/AMD/ARM/ASML/AMAT/XAU*，末行被框底裁掉；
-    //       框高被 248dp 封顶 = 682px @440dpi）框内上拖 ⟹ 内层滚动（ARM→首行、
-    //       露出 ASML/AMAT），fav_search/fav_sug_box 坐标一动不动 = 整页没滚；
-    //       下拖可回顶。框外（自选列表区）上拖 ⟹ 整页滚，框随页上移，整页滚动不回归。
-    //     · query=AAPL（只 1 行，框高 204px < 248dp）框内上拖 ⟹ canScrollVertically 为假、
-    //       不设标记，整页照常滚 —— 「装得下就不抢手势」成立。
-    //     · 点候选行左半 ⟹ 照常直达行情页；点＋ ⟹ 照常加进自选（测完已删，未留残留）。
-    //   ⚠ 只在**内容真的超了 248dp**（canScrollVertically 为真）时才抢手势：
-    //     候选本来就装得下时没有可滚的东西，那时让外层照常滚整页，不制造「拖了没反应」。
-    //   ⚠ 与 MktView.onTouchEvent(:169) 是同一套写法，不是新发明。
+    // 内滚：内容真超 248dp（canScrollVertically）时，在 dispatchTouchEvent 里对父链
+    // requestDisallowInterceptTouchEvent(true)，UP/CANCEL 还回去 —— 同向外层 ScrollView 会把 MOVE 全抢走。
+    // 不能用 onTouchEvent：候选行 clickable 会吃掉 DOWN。
     private val sugScroll: ScrollView = object : ScrollView(act) {
         override fun dispatchTouchEvent(e: MotionEvent): Boolean {
             val handled = super.dispatchTouchEvent(e)
@@ -354,21 +248,8 @@ class FavPanel(
         addView(resultsBox)
     }
 
-    /**
-     * 候选层的**内宽**（2026-10-28 t2 新增，候选层搬出搜索卡后宽度不再等于输入框宽度）。
-     *
-     * 改前：候选层是搜索卡的子节点、卡内左右没有额外内缩 ⟹ 直接用 `searchInp.width` 当宽度就够了。
-     * 现在（page_fav.xml）：候选层是页面列的**兄弟层**，左右各 space_2：
-     *   离屏边 = 页面列 space_2 + 本层 space_2 = **16dp**
-     *   输入框 = 搜索卡（离屏边 space_2）+ 卡内 padding space_3 ⟹ **20dp**
-     * ⟹ 两者差 8dp。若仍拿输入框宽度，sugScroll 会比卡面窄 8dp（右侧露出卡面）、
-     *   行内右对齐的「＋/已加入」也会短一截，卡面轮廓（clipToOutline 的 r12）还会在右侧空一块。
-     *
-     * 取法：`父容器的内容宽 − 本层左右 margin − 本层左右 padding`（本层 layout_width = match_parent）。
-     * ⚠ 首次展示时本层还是 GONE（width = 0），但**父容器已经布局** ⟹ 这条算式第一帧就成立，
-     *   不需要先 show 一次再量。
-     * 兜底：父容器还没布局（width <= 0）时退回 `searchInp.width`（与改前行为一致，绝不返回 0 卡死）。
-     */
+    /** 候选层内宽 = 父容器内容宽 − margin − padding（首次展示时本层 GONE 也算得对）：候选层离屏边 16dp、
+     *  输入框 20dp，拿输入框宽会让 sugScroll 窄 8dp；父容器未布局才回落 searchInp.width。 */
     private fun sugInnerWidth(): Int {
         val parent = sugBox.parent as? View ?: return searchInp.width
         var w = parent.width - parent.paddingLeft - parent.paddingRight
@@ -382,25 +263,17 @@ class FavPanel(
     private var fsRunnable: Runnable? = null
     private var fsGen = 0
 
-    // ⚠ 2026-10-06 RecyclerView 化：逐行 View 引用不再用三张 map 存，
-    //   改由 Adapter 持有一份数据 + ViewHolder 持有一行控件。
-    //   旧 maps（capsules/ratios/metas）随手拼 LinearLayout 时代一起退役 ——
-    //   它们是「整块 removeAllViews 重建后靠符号反查控件」的补丁，RecyclerView 下不需要。
     private data class FavRow(
         val it: FavItem,
         var d: DistR?,
-        val m: RowMeta,
-        var ratio: Double?
+        val m: RowMeta
     )
 
-    // ⚠ 2026-10-06 容器换回 LinearLayout 后的行管理（见 favList 处注释）：
-    //   行壳照样建一次挂进 favList，用“符号→行壳”表做逐条更新；
-    //   点击挂法、确认条、不重建语义全部保留，只是触发点从 Adapter 回到面板。
+    // 行壳建一次挂进 favList，用「符号→行壳」表逐条更新；点击挂法与不重建语义不变。
     private val shells = mutableMapOf<String, RowShell>()
     private var rowData: List<FavRow> = emptyList()
-    /** 当前展开行内确认条的品种；null = 都没展开。同时只展开一行。 */
+    /** 当前展开确认条的品种；null = 都没展开。同时只展开一行。 */
     private var confirmSym: String? = null
-
 
     /** 切换确认条：只重绑新旧两行。 */
     private fun setConfirm(s: String?) {
@@ -413,67 +286,56 @@ class FavPanel(
             bindRowShell(sh, r, pendingSyms.contains(n), true) } } }
     }
 
-
-    /** 全量换数据：重建所有行（品种增删/排序变化/刷新完成时）。LinearLayout 对全部子项无条件布局，行数再多也不会截断。 */
+    /** 换数据：行壳按品种复用，只做「增 / 删 / 换序 + 重绑文本」。
+     *  整表拆了重建会掉帧，按下到抬起之间换掉 View 还会吞掉点击。 */
     private fun submitRows(newRows: List<FavRow>) {
         rowData = newRows
         if (confirmSym != null && rowData.none { it.it.s == confirmSym }) confirmSym = null
-        shells.clear()
-        favList.removeAllViews()
+        val next = LinkedHashMap<String, RowShell>()
         for (r in newRows) {
-            val sh = createRowShell()
-            sh.root.setOnClickListener {
-                val s = sh.boundSym ?: return@setOnClickListener
-                hideResults()
-                onPick(s, MktSuggest.favName(s))
+            val sh = shells[r.it.s] ?: createRowShell().also { s ->
+                s.root.setOnClickListener {
+                    val sym = s.boundSym ?: return@setOnClickListener
+                    hideResults()
+                    onPick(sym, MktSuggest.favName(sym))
+                }
+                s.root.setOnLongClickListener {
+                    val sym = s.boundSym ?: return@setOnLongClickListener false
+                    setConfirm(sym)
+                    true
+                }
             }
-            sh.root.setOnLongClickListener {
-                val s = sh.boundSym ?: return@setOnLongClickListener false
-                setConfirm(s)
-                true
-            }
-            // ⚠⚠ 2026-10-28 t2 · **自选列表去卡片化**（Oct-28 稿 §5 `.fav-row`，四屏-自选页.html:143-149）：
-            //   每行 = 透明底 + 无圆角 + 无阴影 + **底边 1dp 发丝**（`background: transparent;
-            //   box-shadow: none` + theme.css:466-467 的 `border-bottom: hairline solid border`），
-            //   末行**不画线**（theme.css:467 `.fav-row:last-child { border-bottom-width: 0 }`）。
-            //   ⟹ 原来那套「实底(colorCard) + 片位圆角（sliceBg）+ elev_row 抬升 + 末片 outline」
-            //     整体退役：改用现成的 @drawable/fav_row_line（透明底 + 底边 1dp colorBorder）。
-            //   ⚠ 片位只在全量换数据时才变，所以背景仍在这里按 index 挂（末行要摘线）。
-            val isLast = r === newRows.last()
-            if (isLast) sh.root.background = null
+            next[r.it.s] = sh
+        }
+        // ① 品种已移出自选 → 摘掉那一行
+        for ((sym, sh) in shells) if (!next.containsKey(sym)) favList.removeView(sh.root)
+        // ② 顺序真变了才动子 View 顺序（重排会 detach，尽量少做）
+        val wantOrder = newRows.map { it.it.s }
+        val curOrder = (0 until favList.childCount).map { favList.getChildAt(it) }
+        val sameOrder = curOrder.size == wantOrder.size &&
+            wantOrder.indices.all { i -> next[wantOrder[i]]?.root === curOrder[i] }
+        if (!sameOrder) {
+            for (r in newRows) next[r.it.s]?.root?.let { favList.removeView(it) }
+            for (r in newRows) next[r.it.s]?.root?.let { favList.addView(it) }
+        }
+        // ③ 重绑每行（值、名字、距支撑、确认条、末行发丝线）
+        for ((idx, r) in newRows.withIndex()) {
+            val sh = next[r.it.s] ?: continue
+            // 行底边：透明底 + 底边 1dp colorBorder（fav_row_line），末行不画线；勿改回 sliceBg/elev_row/outline。
+            if (idx == newRows.lastIndex) sh.root.background = null
             else sh.root.setBackgroundResource(R.drawable.fav_row_line)
             bindRowShell(sh, r, pendingSyms.contains(r.it.s), confirmSym == r.it.s)
-            shells[r.it.s] = sh; favList.addView(sh.root)
         }
+        shells.clear()
+        shells.putAll(next)
     }
 
-    /* 墓碑 · 2026-10-28 t2 · `sliceBg(last)` 已删除（原第 431-451 行，`实底 + 片位圆角 + 底发丝`）。
-     *   删因：Oct-28 稿把自选列表**去卡片化**（`.fav-row { background: transparent; box-shadow: none }`
-     *   + theme.css:466-467 的底边发丝、末行不画线）⟹ 行的背景就是
-     *   `@drawable/fav_row_line`（透明底 + 底边 1dp colorBorder）/ 末行 null，见 submitRows()。
-     *   同批退役的还有 headBg()（列头带的「首片」卡面，改由 page_fav.xml 的同一张 fav_row_line 承担）
-     *   与 applyLastRowOutline()（末片圆角阴影轮廓 —— 行不再有圆角，也不再抬升）。
-     *   若日后要恢复卡片列表：这三处原样收回 + page_fav.xml 的表头背景/行背景一起改，缺一不可。 */
 
-    /**
-     * **B5 的「字距 + 列宽」方案**：字号不动（= token 值），只调字距；字距也不够时按**实测宽度**
-     * 做确定性横向压缩。
-     *
-     * 为什么这样写（三条都踩过）：
-     *  ① **不许用 autoSizeText**：本机闪退，2026-10-05 已永久弃用。
-     *  ② **不许用 ellipsize**：用户 2026-10-07 裁定「不要再剪掉单位」——宁可压字形，不许出现省略号。
-     *  ③ **不许改列宽**：列宽 = 四等分网格的 colW（与 page_fav.xml 表头的 weight=1 是同一份几何，
-     *     「表头 ⟷ 行内右缘逐像素相等」不变量）；avail 由调用点传进来，正常值下恒不触发压缩。
-     *
-     * 做法：`measureText` 量出真实宽度（含字距项 —— `letterSpacing` 是 em 单位，且 **不计入**
-     * `paint.measureText`，必须自己加 `letterSpacing × textSize × (n-1)`），
-     * 只有在超宽时才设 `textScaleX`（View 级横向缩放，**不是字号**）。
-     * 正常值（7 字以内）实测不超宽 ⟹ `textScaleX` 恒 = 1，行为与「什么都不做」完全一致。
-     */
+    /** 字号不动、只调字距；字距仍不够时按 measureText 量出的宽度做确定性横向压缩（textScaleX，不是字号）。 */
     private fun fitTextScale(tv: TextView, avail: Int) {
         val t = tv.text?.toString().orEmpty()
         if (t.isEmpty()) return
-        // 字距三档：短值 -0.02em（v1 既有值）；8 字 -0.05em；9 字以上 -0.09em（挤的是数字间空白）
+        // 字距三档：短值 -0.02em / 8 字 -0.05em / ≥9 字 -0.09em。
         tv.letterSpacing = when {
             t.length <= 7 -> -0.02f
             t.length == 8 -> -0.05f
@@ -483,111 +345,167 @@ class FavPanel(
         if (avail <= 0) return
         val p = tv.paint
         val w = p.measureText(t) + tv.letterSpacing * tv.textSize * (t.length - 1).coerceAtLeast(0)
-        // ⚠ 留 4% 余量：`paint.measureText` 与最终排版之间还有 hinting/取整的差，
-        //   贴着 avail 压会「差一像素仍然裁掉最后一个字符（真机实测：`+22.63%` 的 % 被吃掉）」。
+        // 留 4% 余量：measureText 与实际排版有 hinting 差，贴边压会吃掉最后一个字符。
         if (w > avail * 0.96f) tv.textScaleX = (avail * 0.96f / w).coerceIn(0.55f, 1f)
     }
-
-    /* 墓碑 · 2026-10-28 t2 · `headBg()` 已删除（原第 463-478 行：列头带的「首片」卡面 =
-     *   surface-2 实底 + 上圆角 12 + 底发丝）。删因同 sliceBg：列头按稿平铺
-     *   （`.fav-head { background: transparent; border-radius: 0; border-bottom: 1px solid border;
-     *   box-shadow: none }`），底色/底线由 page_fav.xml 的 `@drawable/fav_row_line` 承担。 */
-
 
     /** 逐条更新：只重绑该行，不碰其他行、不重建列表。 */
     private fun updateDist(s: String, d: DistR?) {
         val r = rowData.find { it.it.s == s } ?: return
         r.d = d
-        r.ratio = ratioOf(d)
         shells[s]?.let { sh -> bindRowShell(sh, r, pendingSyms.contains(s), confirmSym == s) }
     }
+
+    /** 第三列「步长阈值」补取调度（只由 repaint 尾部在 UI 线程调）：只挑本地无值的行，
+     *  跳过不支持的类型与冷却中的品种；真正取数在 runStepFill 单线程里串行，同时最多一条在飞。 */
+    private fun scheduleStepFill() {
+        if (destroyed || stepFillRunning) return
+        val now = System.currentTimeMillis()
+        val need = ArrayList<String>()
+        for (r in rowData) {
+            val s = r.it.s
+            if (s.isEmpty()) continue
+            val t = MktData.symType(s)
+            if (t.isEmpty() || t == "unsupported") continue       // 不支持的类型不打接口
+            if (MktData.stepThresholdCached(s) != null) continue   // 已经有值：不打扰
+            val at = stepRetryAt[s] ?: 0L
+            if (now - at < stepFillRetryMs) continue               // 刚试过没算出来：冷却中
+            need.add(s)
+        }
+        if (need.isEmpty()) return
+        stepFillRunning = true
+        try {
+            stepFill.execute { runStepFill(need) }
+        } catch (_: Exception) {
+            stepFillRunning = false   // 已 shutdown（面板销毁）就作罢
+        }
+    }
+
+    /** 串行补取：一条一条发，回来再发下一条；成功就地刷该行，失败记冷却。 */
+    private fun runStepFill(targets: List<String>) {
+        try {
+            for (s in targets) {
+                if (destroyed) break
+                if (MktData.stepThresholdCached(s) != null) continue
+                val done = java.util.concurrent.CountDownLatch(1)
+                var got = false
+                try {
+                    MktData.stepThresholdAsync(s) { r ->
+                        val v = r.v
+                        if (v != null && v > 0.0) {
+                            got = true
+                            act.runOnUiThread { paintStepCell(s, v) }
+                        }
+                        done.countDown()
+                    }
+                } catch (_: Exception) {
+                    done.countDown()
+                }
+                done.await(stepFillTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                // stepRetryAt 只在 UI 线程读写。
+                if (!got) { val miss = s; act.runOnUiThread { stepRetryAt[miss] = System.currentTimeMillis() } }
+                Thread.sleep(stepFillGapMs)
+            }
+        } catch (_: InterruptedException) {
+        // 面板销毁 → 收工
+        } finally {
+            // destroyed 也只在 UI 线程读写（scheduleStepFill 读，收尾写）。
+            act.runOnUiThread { stepFillRunning = false }
+        }
+    }
+
+    /** 阈值到货：只改这一行第三列，不动排序、不重建列表；值/色/字号/压缩口径与 bindRowShell 那一格同源。 */
+    private fun paintStepCell(s: String, v: Double) {
+        val sh = shells[s] ?: return
+        if (sh.boundSym != s) return
+        sh.sc.text = MktData.mkFmt(v * 100.0) + "%"
+        sh.sc.setTextColor(act.attrColor("colorInk"))
+        sh.sc.textSize = TS(R.dimen.fs_title)
+        sh.sc.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        fitTextScale(sh.sc, colW)
+    }
     private var hidden = true
+    /** 面板已销毁：与「不可见」不同 —— 不可见只是不画，销毁后不许再提交活（distExecutor 已 shutdown）。 */
+    private var destroyed = false
     private var distSeq = 0
-    /**
-     * 2026-11-06 按品种拨动的**独立**序号（键 = canonicalSym）。
-     * 只淘汰同一品种的旧拨动结果；不参与整表 [distSeq] 轮次，拨 A 不会作废 B 的在途刷新。
-     * 只在 UI 线程读写（行情页监听 → [onSupSkipChanged] → runOnUiThread）。
-     */
+
+    // 后台派生固定 4 个 HTTP 槽位，空闲 30s 回收。
+    private val distExecutor = java.util.concurrent.ThreadPoolExecutor(
+        4, 4, 30L, java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue(),
+        java.util.concurrent.ThreadFactory { r ->
+            Thread(r, "FavDistWorker").apply { isDaemon = true }
+        }
+    ).apply { allowCoreThreadTimeOut(true) }
+    private val delayedDistStarts =
+        java.util.Collections.synchronizedSet(mutableSetOf<Runnable>())
+    /** 按品种的独立拨动序号（键 = canonicalSym）：只淘汰同品种旧结果，不参与整表 distSeq；只在 UI 线程读写。 */
     private val skipSeq = HashMap<String, Int>()
 
-    /**
-     * **正在取数的品种集合**（t35 移植「待取数」第四态用）。
-     *
-     * 为什么需要它：原来一条**正在取数**的行和一个**真的取不到**的行，
-     * 在 flagOf 看来都是 `d == null` ⟹ 都显示「—无源」。但这两件事相反：
-     * 前者是「**还没取到**」，后者是「**没有**」。把还没取到说成没有，是**误报**，
-     * 而且还会被当成缺源**标红** —— 用户 2026-09-30 的裁定原文正是「**绝不标红**」。
-     *
-     * ⚠️ **本集合只记录状态，不改变取数行为**：写入点只有两处
-     *    （发起前 add、回到 UI 线程 remove），**不引入节流、不改并发模型**。
-     *    `FavPanel.kt:1070-1095`「每品种一个 Thread 同时起、无节流无上限」那个惊群问题
-     *    **本条按队长裁定只报不改**，它是下一条的起点。
-     *    用 synchronizedSet 而不是 ConcurrentHashMap.newKeySet：后者要 import，
-     *    这里宁可不加 import 也不动文件头的 import 区。
-     */
+    /** 正在取数的品种集合（键 = canonicalSym）：与「真的没有」分开，否则「还没取到」会被当缺源误标。
+     *  只记录状态；任务仍由 distExecutor 限 4 个 worker，用 synchronizedSet 免加 import。 */
     private val pendingSyms = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    // 第三列按需补取：一次一条、串行、错峰 400ms，到货只刷该行那一格 —— 落盘只发生在行情页/计算页，
+    // 没进过行情页的行否则永远显「—」。不新增数据源、不加并发，缓存语义全在 MktData。
+    private val stepFill = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "FavStepFill").apply { isDaemon = true }
+    }
+    /** UI 线程写：补取轮在跑就不重复开轮。 */
+    @Volatile private var stepFillRunning = false
+    /** 试过但没算出来的品种 → 下次允许再试的时刻（10 分钟冷却）：没有它每帧 repaint 都从第一个缺值品种重来。 */
+    private val stepRetryAt = HashMap<String, Long>()
+    private val stepFillGapMs = 400L                 // 两条之间错峰
+    private val stepFillRetryMs = 10 * 60 * 1000L    // 失败品种的冷却
+    private val stepFillTimeoutMs = 30 * 1000L       // 单条等待上限（取数腿首尾各 10s + 竞速余量）
+
+    // 统一轮的在飞清单（品种|周期）：行情页据此不自己开第二口；只在 UI 线程读写，各任务收尾销账。
+    private val roundPending = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    // 第二本账：已开飞的。整轮作废时「没开飞」要摘账让行情页自己顶上，「已开飞」留着让它继续等。
+    private val roundStarted = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** 在飞清单键 = 轮次|品种|周期：带轮次才能保证收尾只销自己那笔，否则行情页会白等 18s。 */
+    private fun roundKey(gen: Int, sym: String, tf: String): String =
+        gen.toString() + "|" + MktData.canonicalSym(sym) + "|" + tf
+
+    /** 统一轮对 (sym, tf) 的状态：0=不管 / 1=已开飞 / 2=已登记未开飞；「此刻真在取」另问 MktData.inFlightFor。 */
+    fun roundState(sym: String, tf: String): Int {
+        val suffix = "|" + MktData.canonicalSym(sym) + "|" + tf
+        synchronized(roundStarted) { if (roundStarted.any { it.endsWith(suffix) }) return 1 }
+        synchronized(roundPending) { if (roundPending.any { it.endsWith(suffix) }) return 2 }
+        return 0
+    }
 
     private fun dp(v: Float): Float = act.resources.displayMetrics.density * v
 
-    // t102 第0步:字号从散落的魔法数收成 res/values/dimens.xml 常量。
-    // 这一步只做「搬家」,数值逐一等于迁移前的原值,所以渲染逐像素不变。
-    // 第1步起再把 dimens 的值收敛成 hero30 / data21 / title16 / note12 四档。
-    // t102 第0步:字号从散落的魔法数收成 res/values/dimens.xml 常量;第1步起全 App 只剩 4 档。
-    // 除以 scaledDensity 而不是 density:TextView.textSize 的单位是 **sp**,要跟着用户字号设置缩放。
+    // 字号走 dimens.xml；sp 用 scaledDensity 换算，跟随系统字号。
     private fun TS(id: Int): Float = t102sp(act, id)
 
-    // t102 第2步:三列宽**与表头共用同一份 dimen**(handoff §5.1-2)。
-    // 迁移前是「表头 XML 写死 96/66/58 + 行内 Kotlin 写死 96/66/58」两套值,注释还写着 104/76/62,
-    // 已经漂过一次;现在两边都引 col_dist/col_roi/col_ratio,改一处全局生效。
-    private val density: Float get() = act.resources.displayMetrics.density
+    // ---------- 候选列表 ----------
+    // 不新增色值/字号 token：色走 ?attr/(act.attrColor)，字号走 TS，间距走 SPACE_*。
 
-    // ---------- 候选列表改版(2026-10-14, 移植对照表 §5.2) ----------
-    // 只在 fav_sug_box 内部生效的常量与状态。**不新增任何色值/字号 token**:
-    // 色全走 ?attr/(act.attrColor), 字号全走 TS(R.dimen.fs_title / fs_note), 间距全走 SPACE_*。
-
-    /** 候选行三态。可加 / 本次展开期内刚加入 / 已在自选(不可点)。 */
+    /** 候选行三态：可加 / 本次展示期内刚加入 / 已在自选（后两者不可点）。 */
     private enum class SugState { ADDABLE, ADDED, IN_LIST }
 
-    /**
-     * 「本次候选展示周期内刚加入」的 code。只用于把**刚点过＋的那一行**强调成「已加入自选」。
-     * ⚠ 不持久化、不需要持久化: 收起候选再搜同一个 code 时，FavStore 已经含它，
-     *   走 IN_LIST 分支即可（对照表 §10-R5）。
-     */
+    /** 本次展示周期内刚加入的 code：不持久化；收起后再搜同一码由 IN_LIST 分支承担。 */
     private val addedSinceOpen = linkedSetOf<String>()
 
-    // 间距六档逐值取 dimen，不在 Kotlin 里抄数字（对照表 §3：禁止档外值 9.5 / 12.4 / 4.8 / 16）。
+    // 间距逐值取 dimen，禁止档外值。
     private fun dimenPx(id: Int): Int = act.resources.getDimensionPixelSize(id)
 
-    // 行高 52dp + 上下各 space_3 内边距；三态 chip 34dp 是行内最高元素
-    // ⟹ 实测行高 = 12+34+12 = 58dp（= 方向 B 原型 `方向-B\四屏-自选页.html` 的 .fav-sug__row 实测 58/59px）。
-    // ⚠ 2026-10-16 t51 · 方向 B §2.4-3.3：`.fav-sug__row` min 52px / padding 12-16。
-    //   改前是 48dp（与 fav_search 的框高对齐，v1 口径）—— 方向 B 的候选行比搜索框高，
-    //   这个「对齐」不再成立，故按语言层给 52dp 下限（真正的行高由 chip 34 + 内边距决定）。
+    // 行高下限 52dp，实际 = 12 + 34(chip) + 12 = 58dp。
     private val sugRowMinH: Int get() = dp(52f).toInt()
 
-    // 定列宽：代码列 7em@fs_title、第二列 6em@fs_note（对照表 §2 折算，§6-D8）。
-    // ⚠ 字号放大(无障碍 200%)时列宽不跟着放大，靠 ellipsize=END 保证不破版。
+    // 定列宽：代码列 7em@fs_title、第二列 6em@fs_note；字放大靠 ellipsize=END 不破版。
     private val sugSymMaxW: Int get() = dp(95.8f).toInt()
     private val sugTagMaxW: Int get() = dp(68.4f).toInt()
 
-    // 三态 chip / ＋ 的高与最小宽 = **34dp**（方向 B §2.4-3.9 的药丸规格，与原型 .fav-sug__chip 逐值相同）。
-    // ⚠ 2026-10-16 t51：改前借用 space_8（v1 的 32dp）。34 不在新的 4/8/12/16/20/24/32 刻度上，
-    //   它是**组件规格值**（药丸最小边长），不是间距刻度值 ⟹ 照 §2.4-3.9 写字面 34，不硬塞刻度。
+    // chip / ＋ 的高与最小宽 = 34dp（药丸组件规格值，不在间距刻度上）。
     private val sugChipMin: Int get() = dp(34f).toInt()
 
-    /**
-     * 方向 B §2.4-3.9 的**药丸**底（chip / 徽标）：代码里现做，不新增 drawable 文件。
-     *
-     * ⚠ 为什么不改 drawable：`fav_badge`(r4) / `fav_sug_add`(r8) / `fav_sug_state_*`(r8) 是 v1 的圆角档，
-     *   方向 B 的圆角只有 **12（卡）/ 10（输入）/ 999（药丸）** ⟹ 这三个都要换成 999。
-     *   但 `res/drawable/` **不在 t51 的 inScope**（只有 page_fav.xml / FavPanel.kt / FavDist.kt），
-     *   而这三处的底本来就由本文件在运行期挂（`background = ...`）⟹ 在 Kotlin 里现做，
-     *   效果与「新开三个 r999 的 drawable」等价，且不碰共享资源。
-     *   （下一轮若要收回 drawable，把本函数替换回 `setBackgroundResource` 即可，逐值一一对应。）
-     *
-     * fill / stroke 都走 `act.attrColor(...)`（= ?attr/），明暗两态自动成立；
-     * 主题切换走 MainActivity 的 recreate()，所以这些运行期 drawable 会整批重建，不会留旧色。
-     */
+    /** 药丸底（chip / 徽标）在 Kotlin 里现做，不落 drawable：fill/stroke 全走 act.attrColor（?attr/），
+     *  明暗两态自动成立；主题切换经 recreate() 整批重建。 */
     private fun pill(fill: Int, stroke: Int? = null): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -596,35 +514,23 @@ class FavPanel(
             if (stroke != null) setStroke(dp(1f).toInt(), stroke)
         }
 
-    /** 带按压态的药丸（`＋` 用）：按压 = 换深一档的实底（方向 B §4.1-⑤ / theme.css 的 :active）。 */
+    /** 带按压态的药丸（＋）：按压 = 换深一档实底。 */
     private fun pillPressed(fill: Int, pressed: Int): StateListDrawable =
         StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pill(pressed))
             addState(intArrayOf(), pill(fill))
         }
 
-    // 空态块上下内边距（对照表 §5.2 骨架：左右 space_4、上 space_4、下 space_3）。
+    // 空态块内边距：左右 space_4、上 space_4、下 space_3。
     private val sugEmptyPadH: Int get() = dimenPx(R.dimen.space_4)
     private val sugEmptyPadTop: Int get() = dimenPx(R.dimen.space_4)
     private val sugEmptyPadBottom: Int get() = dimenPx(R.dimen.space_3)
 
-    /**
-     * 字重落地（对照表 §2 字重落地 + §10-R4）。
-     * `Typeface.create(base, 600, false)` 是 **API 28+**，本项目 `minSdk = 26`（app/build.gradle.kts:43）
-     * ⟹ 按对照表 §10-R4 的处置：统一退化为 `Typeface.BOLD`(700)，并已回写对照表 §2。
-     */
+    /** 字重 600 是 API 28+，本项目 minSdk 26 ⟹ 统一退化 Typeface.BOLD(700)。 */
     private val tfSemi: Typeface get() = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
-    /**
-     * **真正的 600 字面**（`res/font/inter_semibold.ttf`），给「同一串文字里只有数字是 semibold」用。
-     *
-     * 2026-10-28 t11 新增，唯一调用点 = paintCountLine（稿 `.fav-foot__n { font-weight: 600 }`）。
-     * ⚠ 为什么不复用上面的 [tfSemi]：那是 `Typeface.BOLD`(700) 且走系统合成 —— 同一串里混排时，
-     *   合成加粗会把相连的 CJK 字形一起顶厚，出来的不是「数字 600、其余 400」这层对照。
-     *   这里取资源里的真字面，`SpannableStringBuilder` 只把这层套在数字上。
-     * ⚠ `Resources.getFont` 是 API 26+，本项目 minSdk=26；取不到时返回 null ⟹ span 退化成「只换色」，
-     *   不抛异常、也不影响这行的可读性。
-     */
+    /** 真 600 字面（inter_semibold），只给「同一串里只有数字是 semibold」用；取不到时退化成只换色。
+     *  不用 StyleSpan(BOLD)：合成加粗会把相连的 CJK 一并顶厚。 */
     private val interSemi: Typeface? by lazy {
         try {
             act.resources.getFont(R.font.inter_semibold)
@@ -633,73 +539,14 @@ class FavPanel(
         }
     }
 
-    // 稿.favrow .fb-* 徽标配色(固定hex,不随主题)
-    /**
-     * t111 (1) 自选页源状态行。**复用行情页同一套数据**(MktData.legsOf(行情页当前品种) / srcBadAt),
-     * 不另写一份取数、**不新增任何请求** —— 只是把最近一次行情页的取数结果也显示在自选页。
-     * 形状编码不变:实心点=正常,空心环=异常;颜色是 colorSub 灰圈,**不变紫**。
-     */
-    private fun t111WireSrcRow() {
-        // t121:全部改用字段引用 + 显式判空。不再用「拿一个 view 当根再往下找兄弟」的写法。
-        val row = favSrcRowV
-        val detail = favSrcDetailV
-        val more = favSrcMoreV
-        if (row == null || detail == null || more == null) return   // 少一个就不绑,绝不半绑
-        row.setOnClickListener {
-            val vis = detail.visibility != View.VISIBLE
-            detail.visibility = if (vis) View.VISIBLE else View.GONE
-            more.text = if (vis) "收起" else "展开"
-        }
-    }
-
-    /** t112:自选页重绘链路里**真正调用**源状态行。
-     *  上一轮只写了函数却没在任何地方调它 —— 这是「冷启动不出现」的真凶(不是 lastLegs 空)。 */
-    /** t114:由**值实际产生的时间戳**算相对时间。分钟/小时分级,不用硬编码。 */
-    private fun t114Ago(at: Long): String {
-        val d = (System.currentTimeMillis() - at).coerceAtLeast(0L) / 1000
-        return when {
-            d < 60 -> "${d} 秒前"
-            d < 3600 -> "${d / 60} 分钟前"
-            else -> "${d / 3600} 小时前"
-        }
-    }
-
-    /**
-     * t129:旧的独立源状态行**恢复显示** —— 稿的 ScreenList 里有 SourceLine,
-     * 且 t114–t123 的诚实性成果(●/○ 与文案同源、无数据绝不打 ●、
-     * 时间指值实际产生时刻)必须保留。t128 我把它挪到芯片上,本轮撤回。
-     */
-
-    /**
-     * t131:按稿 ScreenList(L415-457)实现四态。
-     *
-     * **状态判定依据(由真实情况推导,不是演示控件)**:
-     * | st | 依据 |
-     * |---|---|
-     * | `empty` | 自选列表为空(一个品种都没有) |
-     * | `err`   | 自选非空 **且** `MktData.legsOf(行情页当前品种)` 非空 **且** 无一条 `hit`(源全挂/本次全失败) |
-     * | `load`  | 自选非空 **且** 正在取数(legs 为空 = 还没取到) |
-     * | `ok`    | 其余 |
-     *
-     * 🔴 **空数据 ≠ 源不可达(与 t123 不变量并存,不混)**:
-     * 「某个品种没有距支撑/收益比」属于**数据缺失**,在 `ok` 下**用「—」表示**;
-     * 只有**整条取数链路一条都没成功**才进 `err`。两者依据不同,不互相触发。
-     *
-     * **时间诚实性**:`HH:MM:SS` 与「N 小时前」都取 `MktData.legsAtOf(行情页当前品种)`
-     * —— **该值实际产生的时刻**(且必须是本品种那批的时刻),不是当前时刻。
-     */
-    private fun t131PaintState(loading: Boolean) {
+    /** t131 四态：fetching→load / 自选空→empty / 有命中→ok / 腿非空且一条没投成→err。
+     *  空数据 ≠ 源不可达：单品种缺值在 ok 下显示「—」；全 skipped 也算 ok。
+     *  腿按行情页当前品种取，不拿别品种的腿定 err/ok。 */
+    private fun t131PaintState() {
         val n = try { FavStore.get(act).map { it.s }.distinct().size } catch (_: Exception) { 0 }
-        // ⚠ 2026-10-12 t2：**按品种取腿**（MktData.legsOf），不再直接读全局 lastLegs。
-        //   自选页没有自己的「当前品种」，它的源状态本就**复用行情页最近一次取数**
-        //   （t111 注释原话），所以口径取行情页当前品种 `mkt.curSym()`；
-        //   品种不匹配 → 空 → 状态机视同「这批腿不存在」，**不拿别的品种的腿定 err/ok**。
-        //   病根（原全局 lastLegs 不分品种、整体覆盖）与修法详见 MktData.legsBySym 的注释。
+        // 按品种取腿（MktData.legsOf）：口径取行情页当前品种 mkt.curSym()，不拿别品种的腿定 err/ok。
         val legs = MktData.legsOf(mkt.curSym())
-        val hit = legs.any { it.hit }
-        // t132:按队长裁定重写。关键是 `MktData.fetching` ——
-        // lastLegs 是「上一次**已完成**竞速的结果」,取数途中它挂的仍是上一次的,
-        // 所以**没有 fetching 就分不出「正在取」和「取完了全挂」**。
+        // 必须看 MktData.fetching：lastLegs 是上一次已完成的结果，否则分不出「正在取」与「取完了全挂」。
         val fetching = MktData.fetching
         val anyHit = legs.any { it.hit }
         // 「有腿确实被投过」= 至少一条 skipped==false。
@@ -714,156 +561,29 @@ class FavPanel(
         }
         fun show(v: View?, on: Boolean) { v?.visibility = if (on) View.VISIBLE else View.GONE }
         show(favEmptyV, st == "empty")
-        // ⚠⚠⚠ 2026-10-05 **取消骨架屏**（用户裁定：「能否取消，直接展示旧值就可以了，
-        //   然后等待条件更新，不需要全部加载出来再更新」）。
-        //   骨架屏整块退出列表显示，恒隐藏；下面的 favList 也恒可见 ——
-        //   这两处**合起来**才是「取数期间一行业务数据都没有、点/长按落空」的真凶。
-        //   行的值本来就取 FavDist.display(..., cached(...)) 的旧值，进页第一帧即出行；
-        //   refreshFavDist 逐品种刷新，回调里逐行 paintDist ⟹ 逐条更新照旧。
-        //   ⚠ 状态归属的修复原样保留（fetching 仍取 pendingSyms、[st] 仍照旧算、
-        //     repaint 末尾仍无条件求值）—— 只是不再用状态机去**遮蔽**列表。
+        // 骨架屏已退役：恒隐藏、列表恒可见（勿改回）。行值取 FavDist 旧值，进页首帧即出行。
         show(favSkelV, false)
-        // ⚠⚠⚠ 2026-10-03 用户裁定：**源状态行整块删除**。
-        //   原话（早先一轮）：「图里的东西不要了」——点名要删的就是它和「· N 根月线已更新」。
-        //   本轮原话：「为什么有多了这么多东西，**我有说要添加嘛？**」
-        //
-        //   下面这两个 show() 原来把 fav_errhead / fav_srcrow 从 XML 的 gone 拉成 VISIBLE，
-        //   于是屏上多出：① 顶部一行「○ —无源 / 展开」 ② 底部整块
-        //      「行情源不可达 / 以下为 X 的缓存数据(0 秒前)。同一源不重试。
-        //        ! 源不可达 ≠ 无此品种 ≠ 无支撑 —— 三种原因分别提示，不合并」
-        //   **用户从没要求过这些。** 它是 t102「照稿补源状态行」那一轮的产物，
-        //   之后我一直在**围着它讨论措辞和熔断策略**，等于默认了它的存在。
-        //
-        // ⟹ 改成**无条件 GONE**。诚实性（逐腿失败原因）改由各行自己的「—无源」承担 ——
-        //   那本来就是用户看得懂的信号；这一大块解释性文字是**第二套说法**。
-        //   ⚠ 与 MktPanel 行情屏的源状态行是**两处**，那一处本轮未动；
-        //     若也要删，说一声，两处一起改。
+        // 源状态行整块删除，恒 GONE；逐腿原因由各行的「—无源」承担，[st]/[t131State] 判定保留。
         show(favErrHeadV, false)   // 恒隐藏
-        // 稿 L449:err 态**错误头下面照样列出行**,每行 age='旧 3 小时'。
-        // 错误头没了，列表照常显示。
-        // ⚠⚠ 2026-10-05 同上裁定：**列表恒可见**。改前是 `ok`/`err` 才 VISIBLE，
-        //   落在 `load`（自选在途取数）时整块 GONE —— 那是「骨架屏顶掉列表」的另一半。
-        //   ⚠ 空态不受影响：st=="empty" 时本容器没有子 View（height=wrap_content ⟹ 0 高、
-        //   不占位），fav_empty 是它的**兄弟**节点，位置与改前一致。
-        favListV?.visibility = View.VISIBLE
-        // ⚠ 2026-10-02 照稿：自选屏的**源状态行只在非 ok 态出现**。
-        //   稿的 ScreenList 里没有 SourceLine，只有 {st!=='ok' && <StateLine/>}（v2.html:1654）。
-        //   现状是 paintSrcRow() 一有腿就 VISIBLE，于是正常态也多出「● 东财 · 展开」一行 ——
-        //   这正是用户嫌"屏上多出来的字"的那一类噪音，且与稿不一致。
-        //   ⚠ 但**不能删这个能力**：err/load 态它仍要报逐腿真实失败原因（t114-t123 的诚实性成果）。
-        //   故只改「什么时候出现」，不改它出现时说什么。
-        val prevState = t131State          // ⚠ 必须在赋值**之前**取，见下
+        // 列表恒可见；空态时容器 0 高不占位，提示由 fav_empty 承担。
+        favList.visibility = View.VISIBLE
+        val prevState = t131State
         t131State = st
         show(favSrcRowV, false)   // 恒隐藏（同上，源状态行整块删除）
-        // ④ StateLine:仅 st != 'ok'(稿 L453)
-        // ⚠⚠⚠ 2026-10-03 **状态行整块删除**（用户裁定，这是第三次）。
-        //   原话：「我说了无数遍了，我没有要要这个，为什么又显示了？」
-        //   触发它的那句是：「源不可达 ≠ 无此品种 ≠ 无支撑 —— 三种原因分别提示，不合并」
-        //
-        // 【为什么这次必须删干净，而不是再藏一次】
-        // 上一次我只把 **favSrcRowV（● 东财 · 展开 那一行）** 设成恒 GONE，
-        // **漏了 favStateLineV（④ StateLine）** —— 它是另一组节点、另一处 `show()`，
-        // 于是非 ok 态照样显示。
-        // ⟹ 教训：这类"删"要按**节点**清，不是按"看起来是同一块"清。
-        //   一个功能区往往横跨多个 id，逐个 hide 必然漏。
-        //
-        // 【这句文案为什么尤其该删】
-        // 它不是状态提示，是**把 App 的内部设计说明念给用户听**
-        //（"三种原因分别提示，不合并" —— 这是写给开发者的自述，用户不需要）。
-        // 属于「解释性文字」，用户从未要求，且已明确拒绝两次以上。
-        //
-        // ⚠ 保留 [st] 的计算与 [t131State] 的状态机：它还驱动 fav_errhead 与
-        //   距支撑计数的口径，删的是**显示**，不是**判定**。
         show(favStateLineV, false)   // 恒隐藏 —— 源状态行 + 状态行，整块删除
-        show(favErrHeadV, false)     // 同上：错误头（「以下为 XX:XX:XX 的缓存数据…」）一并删
-        // ⚠ 下面这些**仍然在给已隐藏的 TextView 赋文案**。
-        //   留着是因为 favSlIconV / favSlTxtV / favErrHeadDV 仍被别处引用
-        //   （见本文件字段声明处的引用表），改赋值会牵连 findViewById 链。
-        //   **视图恒 GONE ⟹ 赋什么都不会出现在屏上**，所以不再逐句删。
-        //   ⚠ 但**不要再把 show(...) 改回去** —— 用户已三次拒绝这块文字。
-        val isErr = st == "err"
-        // 稿 L288:err=中性墨色(--ink);warn=决策紫(--ac)。**涨跌红只留给价格本身**。
-        val c = act.attrColor(if (isErr) "colorInk" else "colorPrimary")
-        favSlIconV?.setTextColor(c)
-        favSlTxtV?.setTextColor(c)
-        favSlIconV?.text = if (isErr) "!" else "▲"     // 稿 L290
-        favSlTxtV?.text = when (st) {                    // 稿 L453-455,逐字
-            "err" -> "源不可达 ≠ 无此品种 ≠ 无支撑 —— 三种原因分别提示，不合并"
-            "empty" -> "空态是合法结果，不是错误"
-            else -> "拉取中 · 同一源不重试"
-        }
-        if (isErr) {
-            // ⚠ 2026-10-12 t2：缓存时刻同样按品种取（不是当前品种的批次 → 0 → 不报别人的时刻）。
-            val at = MktData.legsAtOf(mkt.curSym())
-            val hh = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(at))
-            // t173:同上,三档而不是整小时。稿 L447 的括号里是年龄,不是「0 小时」。
-            val ago = t114Ago(at)
-            favErrHeadDV?.text = "以下为 $hh 的缓存数据（$ago）。同一源不重试。"
-        }
-        // 状态变了就要重画行 —— 否则行上的「旧 N 小时」和错误头的时刻对不上。
-        // repaint() 不会回调 t112CallSrcRow(),所以这里不会递归。
+        // 状态变了就重画行（repaint() 不回调本函数，不会递归）。
         if (prevState != t131State) repaint()
     }
 
     fun t112CallSrcRow() {
         paintSrcRow()
-        t131PaintState(loading = false)   // t131 四态; t132 判定改用 MktData.fetching
+        t131PaintState()   // t131 四态; t132 判定改用 MktData.fetching
     }
 
-    /* t8 照稿 A1·副标：「N 个品种 · 全部美元口径」。N 取**真实自选数**,不写死。
-     *
-     * ⚠⚠ 改前这里是一段**空注释**，说的是「今天曾被误删(理由"解释性文字")，此稿证明它该在」——
-     *   那句「此稿证明」引的是**旧一行**的稿；**现行稿恰恰相反**，见下一段。
-     *
-     *   稿 v2.html:1600-1607 逐字（墓碑）:
-     *     「原先这里有个 AppBar「自选」+「9 个品种 · 全部美元口径」副标，已于 2026-09-30 按用户裁定
-     *       整块删除（底部导航栏第一项已写着「自选」，重复是噪音；且「9 个品种」是写死的，
-     *       品种增删后不会跟着变）… 但 App 侧确实有这条副标… 本轮**没有**加回来：
-     *       用户正在抱怨屏上多出来的字，此时新增区块必然再被投诉。**要不要补，等用户拍板**。」
-     *
-     *   ⟹ 现行稿的状态是「**没有**这条副标」，稿把它挂成「等用户拍板」。
-     *     **2026-10-02 用户裁定「完全照稿子改」** = 拍板补上 ⟹ 本条落地。
-     *   ⚠ 稿墓碑点名的两个删除理由，本条各自都已处理:
-     *     ① 「9 个品种 写死」 ⟹ N 取 FavStore.get(act).size，品种增删自动跟着变;
-     *     ② 「与导航栏『自选』重复」⟹ 副标只有「N 个品种 · 全部美元口径」，**不再重复标题文字**。
-     *   ⚠ 排版是**重建**的（稿没留下样式）：12px(T.note) / --ink2，见 page_fav.xml 同处注释。
-     *
-     * ⚠⚠ 本函数**当前没有任何调用点**（t8 2026-10-02 captain 裁定「代码备着但不要接进 repaint」），
-     *   page_fav.xml 的 fav_subtitle 同时是 visibility="gone" ⟹ 屏上不出现、布局与改前逐像素相同。
-     *   用户拍板后：① 去掉那条 visibility；② 在 repaint() 的 `val a = FavStore.get(act)` 之后
-     *   补 `paintFavSubtitle(a.size)`。两处都已在本文件与 page_fav.xml 写明。
-     */
-    @Suppress("unused")
-    private fun paintFavSubtitle(n: Int) {
-        favSubtitleV?.text = "$n 个品种 · 全部美元口径"
-    }
-
-    /** t8 照稿 A1③：屏底「距支撑 实时 N / 无源 N · 待算 M」计数行。
-     *
-     * 稿 v2.html:1643 逐字: `距支撑 实时 {liveN} / 无源 {noneN}{waitN?' · 待算 '+waitN:''}`
-     * 稿的三个数（v2.html:1593-1597）:
-     *   liveN = list.filter(r=>r.distAt>0 && r.dist!=null).length   ← 本轮实算过 且 拿到值
-     *   noneN = list.filter(r=>r.distAt>0 && r.dist==null).length   ← 本轮实算过 但没拿到值
-     *   waitN = FAVQ.q.length                                       ← 还没开始的（=「待算」）
-     *
-     * App 侧对照（每一项都指到行上**看得见的**那个状态，不另造判据）:
-     *   liveN ⟸ `d != null && d.ok && !isStale(d)`
-     *         d.ok = 本轮管线出了值（FavDist.display 的 fresh.ok||fresh.soft 那一支）
-     *         !isStale = 不是 SP 落盘的旧值（isStale 用 60s 阈值，与行上「旧 N 前」同一判据）
-     *   noneN ⟸ `!pending && (d == null || !d.ok)`
-     *         正是 flagOf 打「—无源」的那一批
-     *   waitN ⟸ pendingSyms.size
-     *         正在抓的那批；稿的 FAVQ.q 就是这个集合。
-     *
-     * ⚠ 三者**互斥**，合计 = 行数。稿的注释（v2.html:1595-1597）专门记过一次重复计数的事故
-     *   （「实测出现过 实时4+无源1+计算中6 = 11 > 9 行」），所以 pending 必须先判、
-     *   不能同时被算进 noneN。
-     */
-    /**
-     * 只换字形、不动尺寸/颜色：给「同一串里只有数字是 semibold」用（2026-10-28 t11）。
-     * ⚠ 不用 `StyleSpan(Typeface.BOLD)`：那是**合成**加粗（700，且会把相连的 CJK 一并顶厚），
-     *   与稿 `.fav-foot__n { font-weight: var(--fw-semibold) }` 要的 600 字面不是一回事。
-     */
+    /** 屏底计数行「距支撑 实时 N / 无源 N · 待算 M」：三者互斥、合计 = 行数。
+     *  liveN = 有 fresh 值且非 60s 落盘旧值；noneN = 非 pending 但无值；waitN = pendingSyms.size。
+     *  pending 必须先判，否则同一条会被重复计数。 */
+    /** 只换字形不动尺寸/颜色，用真 600 字面；不用合成 StyleSpan(BOLD)。 */
     private class SemiTypefaceSpan(private val tf: Typeface?) :
         android.text.style.MetricAffectingSpan() {
         override fun updateDrawState(ds: android.text.TextPaint) { if (tf != null) ds.typeface = tf }
@@ -872,17 +592,9 @@ class FavPanel(
 
     private fun paintCountLine(live: Int, noneN: Int, wait: Int, total: Int) {
         val tv = favCountV ?: return
-        // ⚠ 2026-10-13 用户要求数量行旁显示自选总品种数。第一版用三态求和当总数 —— **错**：
-        //   「旧 N 前」的 stale 行既不计实时、也不计无源/待算（三态判据里没有它的位置），
-        //   实测 9 行显示「共 8」。改为调用方传**真实行数 rows.size**，不再从三态推。
-        //
-        // ⚠⚠ 2026-10-28 t11 · **这行是两层颜色，不是一整段同色**（稿四屏-自选页.html:205-210）：
-        //     `.fav-foot__txt { color: var(--ink-sub) }`（= ?attr/colorSub，由 XML 的 textColor 给）
-        //     `.fav-foot__n   { color: var(--ink); font-weight: var(--fw-semibold) }`（= colorInk + 600）
-        //   ⟹ 只把**数字**套「ink 色 + Inter SemiBold」两层 span，其余字符吃 view 自己的 colorSub。
-        //   改前是整串一个 colorFaint（比稿的 ink-sub 还淡，数字也没提亮）⟹ 与稿不符，已按稿改。
-        //   ⚠ 仍未做的一件事：稿的「共 N 个品种」与「待算 N」里的 N 同样套 `.fav-foot__n`，
-        //     这里一并套（待算那一档稿里没有，是本 App 的补充计数，跟着同一套写法走）。
+        // 总数必须用调用方传的真实行数 rows.size，不能由三态求和推（stale 行不计任何一态，会少算）。
+        // 这一行是两层颜色，不是整段同色：只把数字套 colorInk + Inter SemiBold 两层 span，其余字符吃 view 的 colorSub。
+        // 「共 N 个品种」与「待算 N」里的 N 同样套这一层；待算档是本 App 的补充计数，跟着同一套写法走。
         val ink = act.attrColor("colorInk")
         val semi = interSemi
         val sb = SpannableStringBuilder()
@@ -912,250 +624,18 @@ class FavPanel(
     }
 
     fun paintSrcRow() {
-        // ⚠⚠ 2026-10-03 用户裁定：**源状态行整块删除**（原话「我有说要添加嘛？」）。
-        //   本函数原本负责画「● 源名 / 展开 / 逐腿明细」那一行。
-        //   现在**什么都不画**：无条件把这一行与它的展开明细都设为 GONE。
-        //
-        //   ⚠ 为什么保留空实现而不是删函数：调用点有多处（repaint / t112CallSrcRow / …），
-        //     删函数要连带改每一处调用；而留着空实现让那些路径继续跑、什么也不做，风险更低。
-        //     ⚠ 若日后要恢复：把下面三行去掉，并恢复 t131PaintState 里那两个 show(...) 的条件。
+        // 用户已裁定删除源状态行：本函数什么都不画，只把这个行节点与它的展开明细置 GONE。
+        // 保留空实现是因为调用点有多处（repaint / t112CallSrcRow）；删函数要连带改每一处调用。
+        // 若日后要恢复：去掉下面两行 GONE，并恢复 t131PaintState 里对应的 show(...) 条件。
         favSrcRowV?.visibility = View.GONE
         favSrcDetailV?.visibility = View.GONE
-        return
-        @Suppress("UNREACHABLE_CODE")
-        t111WireSrcRow()
-        val row = favSrcRowV
-        val dot = favSrcDotV
-        val main = favSrcMainV
-        val more = favSrcMoreV
-        val detail = favSrcDetailV
-        // t121:任一缺失就不画这行(而不是画一半然后在点击时崩)
-        if (row == null || dot == null || main == null || more == null || detail == null) return
-        // ⚠ 2026-10-12 t2：按品种取腿（口径同 t131PaintState：行情页当前品种）。
-        //   不匹配 → 空 → 下一行整行 GONE，**绝不把上一个品种的腿画进聚合行**。
-        //   （本函数当前在上方 `return` 之后属不可达代码，改它是为：源状态行一旦按
-        //     注释恢复，读取口径从第一天起就是对的，不再复刻「TSLA 显示 Naver」。）
-        val legs = MktData.legsOf(mkt.curSym())
-        if (legs.isEmpty()) { row.visibility = View.GONE; return }
-        if (t131State != "ok") row.visibility = View.VISIBLE
-        // t114 A:形状编码必须诚实。raceOk 里 hit=true 只在**本次真实取到**时置位
-        // (MktData.kt:619-621 v = prep(fn().first()) 非空才置),所以:
-        //   有命中腿 = 本次真实取到 -> 实心圆
-        //   无命中腿 = 失败/冷却/跳过 -> 空心环（t393 起是 drawable，不再是字形）
-        // **绝不给非本次取到的值发实心点**。诚实优先于美观。
-        val hitLegs = legs.filter { it.hit }
-        // #5 稿 L322-324: 8px 圆点, 常态实心 / 异常「透明底 + 2px 描边」。
-        // 改前是 12sp 的字形 ●/○ —— 真机实测墨迹只有 16px（稿 8px 折合本机 22px）,
-        // 而且环的描边粗细**根本拿不到**: 系统字体里 ● 与 ○ 是两套独立字形,
-        // 不是同一个图形的实心/空心两态。t393。
-        // ⚠ dot 的类型仍是 TextView, 这里只是换 background —— **没有换控件**。
-        dot.setBackgroundResource(
-            if (hitLegs.isNotEmpty()) R.drawable.srcdot_on else R.drawable.srcdot_off)
-        // t112 聚合行:只留「主用源 · N 秒前」两段,**不加解释**
-        // t114 B:**删掉 ?: legs.firstOrNull() 的 fallback**。没有腿命中就不许打任何源名 ——
-        // 拿列表第一腿顶上去是**编造**(那正是「● 东财」的来源)。
-        // t114 C:ago 来自 lastLegsAt(值实际产生的时刻),**不再硬编码「刚刚」**。
-        // t116:聚合行**不许点名单一源**。一行聚合数据来自 N 个品种/N 个源/不同抓取时刻,
-        // 源名属于**单个品种**,属于「展开」里的逐品种明细,不属于聚合行。
-        // t324 稿 L315-318 的三态:
-        //   nosrc  → `—无源 · ${S.ty} 两腿皆不可用`
-        //   failed → `${bad} 不可达 · 已切 ${win} · …`
-        //   else   → `${win} · 42 根`
-        val anyBad = legs.any { it.failed || it.skipped }
-        if (hitLegs.isEmpty()) {
-            // 稿的 ${S.ty} 是**该品种**的类型, 而 lastLegs 是跨品种聚合的, 拿不到「这一腿属于谁」
-            // ⟹ 报「—无源」而不编一个品种类型出来(宁可少说, 不说错)。
-            main.text = "—无源"
-        } else {
-            // 腿名必须过 vendorName(): LegInfo.name 存的是竞速 pool 的**内部键**(币是
-            // 直接显示用户会看见 BN / OK / TX 这种看不懂的东西。稿 L111-118 的 legs 写的
-            // 全是友好显示名, 稿 L334 原样渲染 {l} ⟹ 这里也必须是友好名。
-            // 口径与行情页 srcMain(MktPanel 同一处)一致, 两边共用 vendorName 一张表。
-            val win = MktData.vendorName(hitLegs.first().name)
-            // ⚠️ **2026-10-01 t45：这里原本拼「 · N 根」，N 取自 MktData.lastLegsCount，现已去掉。**
-            //   原因：**那个数已经不再是「画出来的根数」**。t44【F-2c③】把 lastLegsCount
-            //   的语义改成了**取数档位 fetchN = 240**（它的本职是限速计数，不该动），
-            //   于是这一行会显示「· 240 根」，而用户在行情屏实际看到的是 **20 根** ——
-            //   **界面说着一件与事实不符的事**，正是今天铲了一整天的那一类。
-            //
-            //   **为什么不能就地换成正确的数：数据流缺一环，不是替换变量能解决的。**
-            //   · `MktData.lastLegs` 是 List<LegInfo>，而 LegInfo 只有 name/hit/failed/skipped
-            //     四个字段（MktData.kt:584-589），**不带根数**；
-            //   · 自选屏自己那份距离结果 DistR 也不带根数（FavDist.kt:15-23 只有
-            //     ok/pct/price/chg/why/soft/ts）；
-            //   · 真正「画出来的根数」在 MktPanel.renderAgg 的**局部** info.count
-            //     （MktPanel.kt:564-569，已 takeLast(curN()) 切过一道，报的就是用户看到的那几根），
-            //     **从未发布给自选屏**。
-            //   ⟹ 正确修法是让行情屏把「画出来的根数」发布出来，那是 F-2c③ 的文件，不在本条范围。
-            //
-            //   在那之前按本文件自己的老原则办：**宁可少说，不说错**（同上方 hitLegs.isEmpty() 分支）。
-            //   一旦行情屏发布了这个数，把「 · N 根」加回来即可。
-            main.text = win
-        }
-        // 稿 L325  failed||nosrc → var(--ink) + 600, 否则 var(--ink2) + 400
-        val degraded = hitLegs.isEmpty() || anyBad
-        main.setTextColor(act.attrColor(if (degraded) "colorInk" else "colorSub"))
-        main.setTypeface(null, if (degraded) android.graphics.Typeface.BOLD
-                             else android.graphics.Typeface.NORMAL)
-        more.text = if (detail.visibility == View.VISIBLE) "收起" else "展开"
-        // t324 #9 稿 L328-340: 逐腿明细是**每腿一个独立行**, 不是单 TextView 用 \n 拼。
-        //   行: flex / alignItems baseline / gap 10 / padding '11px 16px 11px 32px' / borderTop 1px
-        //   腿名 T.title(16) var(--ink);  状态 T.note(12)
-        //     isBad → var(--ink) + 600 ;  isWin → var(--ac) ;  else → var(--ink3)
-        //   文案 isBad?`不可达 · 冷却 ${cool}` : isWin?`本次命中` : `未参与`
-        //
-        // ⚠ **稿 L336 还有第四支 `thin → 1 根 · 不足`，App 没有，这里也没写。**
-        //   旧注释把它列进了三态的链条里，读起来像「已实现」——
-        //   于是 a4_04 与 audit-bc 各自独立读到这行，都判成「稿 L336 那条不用改」，
-        //   **一份撒谎的注释让一个真缺口被跳过了两次**。现改成实话。
-        //   为什么不补功能（三条理由，audit-bc 独立判断，队长认可）：
-        //     ① MktData.LegInfo 只有 name/hit/failed/skipped 四个字段，
-        //        `cooldownMs()` 是从 SRCBAD 时间戳**派生**的、不是腿自己的返回值；
-        //        要判「这腿只回了 1 根」必须动 raceOk / fetchCryptoLeg 的**返回契约** ——
-        //        那是取数链路，不是文案层。
-        //     ③ 稿的 nosrc 分支是「—无源」(L315)，thin 只出现在 nosrc 展开明细里；
-        //        App 无源时整块报「—无源」，已覆盖主要诉求。
-        //   ⟹ 记为已知取舍，**不要**为了让注释好看而去补一个没有数据支撑的状态。
-        detail.removeAllViews()
-        // 稿 L333 padding '11px 16px 11px 32px' ⟹ 上下 11 / 右 16 / 左 32
-        // ⚠ dp 是**本类的成员函数**(L230), 不是 act 的 —— 写成 act.dp 编译不过(t325 实测)。
-        val PAD_R = dp(16f).toInt()
-        val PAD_I = dp(10.5f).toInt()
-        val PAD_TL = dp(32f).toInt()
-        for (l in legs) {
-            val cool = try { l.cooldownMs() } catch (_: Throwable) { 0L }
-            val isBad = l.failed || l.skipped
-            val isWin = l.hit
-            val cell = android.widget.LinearLayout(act).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.BOTTOM
-                setPadding(PAD_TL, PAD_I, PAD_R, PAD_I)
-                background = act.getDrawable(R.drawable.fav_leg_line)   // borderTop 1px
-            }
-            val nm = android.widget.TextView(act).apply {
-                // 同上: LegInfo.name 是内部键, 必须过 vendorName() 才是友好显示名。
-                // 口径与上面源状态行、与行情页逐腿行三处一致。
-                text = MktData.vendorName(l.name)
-                textSize = TS(R.dimen.fs_title)                          // 稿 L334 T.title
-                setTextColor(act.attrColor("colorInk"))
-                maxLines = 1
-            }
-            val st = android.widget.TextView(act).apply {
-                text = when {
-                    isBad -> "不可达 · 冷却 " + (cool / 60000).coerceAtLeast(1) + " 分钟"
-                    isWin -> "本次命中"
-                    else -> "未参与"
-                }
-                textSize = TS(R.dimen.fs_note)                           // 稿 L335 T.note
-                setTextColor(act.attrColor(
-                    if (isBad) "colorInk" else if (isWin) "colorPrimary" else "colorFaint"))
-                if (isBad) setTypeface(null, android.graphics.Typeface.BOLD)
-                maxLines = 1
-                // 稿 L335: `marginLeft:'auto', textAlign:'right'` —— 状态贴最右。
-                // Android **没有 margin-left 的 auto**（CSS 的是「独吞剩余」，
-                // 而 layout_weight 是「平分」剩余，两者不能互换），
-                // 等效做法是：状态格 0dp + weight=1 吃掉全部富余，再用 gravity=END 贴右缘。
-                // 改前是 WRAP_CONTENT ⟹ 状态紧跟在腿名后面，真机右侧一大片空白
-                // （状态在 x=250-382，x=400 之后零墨迹），A.2 复核 #9。
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    leftMargin = dp(10f).toInt()                      // 稿 L333 gap 10
-                }
-                gravity = android.view.Gravity.END                    // 稿 L335 textAlign:'right'
-            }
-            cell.addView(nm)
-            cell.addView(st)
-            detail.addView(cell)
-        }
     }
 
-    private fun note(t: String): TextView = TextView(act).apply {
-        text = t
-        setTextColor(act.attrColor("colorSub"))
-        textSize = TS(R.dimen.fs_note)
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT)
-    }
-
-    // 行容器:左pick(品种+角标)右可选＋;go非空时点行走go(结果浮层先收起再直达)
-    private fun rowView(s: String, tag: String, add: (() -> Unit)?, go: (() -> Unit)? = null, disp: String = ""): View {
-        val row = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val pad = dp(1.9f).toInt()
-            setPadding(0, dp(10f).toInt(), 0, dp(10f).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        val pick = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            isClickable = true
-            isFocusable = true
-        }
-        val sym = TextView(act).apply {
-            text = s
-            setTextColor(act.attrColor("colorInk"))
-            textSize = TS(R.dimen.fs_title)
-            typeface = android.graphics.Typeface.MONOSPACE
-        }
-        val tg = TextView(act).apply {
-            text = tag
-            setTextColor(act.attrColor("colorSub"))
-            textSize = TS(R.dimen.fs_note)
-            val p = dp(8f).toInt()
-            setPadding(p, dp(1.9f).toInt(), p, dp(1.9f).toInt())
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.leftMargin = dp(10f).toInt()
-            layoutParams = lp
-        }
-        pick.addView(sym)
-        pick.addView(tg)
-        row.addView(pick)
-        if (add != null) {
-            val ad = Button(act).apply {
-                text = "＋"
-                /* ♿ 无障碍修复（**非测试专用**；可被自动化定位只是副产品）：
-                   这是一个纯图标按钮（U+FF0B 全角加号），没有无障碍标签时
-                   TalkBack 用户只会听到「未加标签的按钮」，无从知道它是「加进自选」。
-                   取行代码而非字面量，同一列表里每个 + 读起来才知道加的是哪个品种。 */
-                contentDescription = "添加到自选：" + s
-                textSize = TS(R.dimen.fs_title)
-                setTextColor(act.attrColor("colorPrimary"))
-                setBackgroundResource(R.drawable.btn_ghost)
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT)
-                lp.leftMargin = dp(10f).toInt()
-                layoutParams = lp
-            }
-            ad.setOnClickListener { add() }
-            row.addView(ad)
-        }
-        pick.setOnClickListener { (go ?: { onPick(s, disp) }).invoke() }
-        return row
-    }
-
-    // ---------- 候选行(2026-10-14 新增, 移植对照表 §5.2「sugRow 骨架」) ----------
-    // 与上面 rowView 的关系：候选行**不再**走 rowView，改走本函数（定列三段 + 三态状态列）。
-    // ⚠ 上面 rowView 一字未动 —— 它的调用点仍在 showResults 原处（对照表 §5.2 要求：
-    //   「自选行走原 rowView（不动，避免误伤自选列表区）」）。自选列表区自己的行装配在 repaint() 里，
-    //   不经过 rowView；本次施工按对照表只做候选这条路径，不动 rowView 的函数体。
-    //
-    // 结构：行根(可点=去行情页) [ 左半区 pick(weight=1, 可点=去行情页) 代码列 + 第二列 ] [ 状态列 ]
-    // 状态列：ADDABLE=「＋」Button / ADDED=「已加入自选」chip / IN_LIST=「已在自选」chip（后两者非可点）
-    //
-    // ⚠ 代码列字体：**保留 monospace**（用户 2026-10-13 裁定，对照表 §0 与 §10-R2）——
-    //   与自选行一致、避免代码里 0/O 混淆（PL00Y 被读成 PLOOY）。
-    //   原型里的 Inter+tnum 方案**不进真机**；因此代码列**不**套 tfSemi(600/BOLD)——
-    //   ⚠ 2026-10-22 t2 更正：「等宽字体族没有 600 档，硬套只会拿到合成假粗体」这句**已过期**（IBM Plex Mono **有** 600 档 = res/font/plex_mono_semibold.ttf，OS/2 usWeightClass=600，t1 落地）；
-    //   但仍按裁定**不**套 600：稿 .fav-sug__code 的字重是 --fw-medium(500) ⟹ 取 500 面（res/font/plex_mono_medium.ttf）；对照表 §5.2 骨架那句 setTypeface(typeface, 600) 按裁定不执行。
+    // ---------- 候选行 · sugRow 骨架 ----------
+    // 候选行走本函数（定列三段 + 三态状态列）；自选列表的行装配在 repaint()/createRowShell，不走这里。
+    // 结构：行根(可点=去行情页) [ pick(weight=1, 可点=去行情页) 代码列 + 第二列 ] [ 状态列 ]；
+    // 状态列 ADDABLE=「＋」Button / ADDED=「已加入自选」chip / IN_LIST=「已在自选」chip（后两者非可点、纯反馈）。
+    // 代码列保留 monospace（避免 0/O 混淆），且不套 600：稿字重是 --fw-medium(500) ⟹ 取 plex_mono_medium 面。
     private fun sugRow(
         it: SugItem,
         st: SugState,
@@ -1170,10 +650,7 @@ class FavPanel(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT)
             minimumHeight = sugRowMinH
-            // 方向 B §2.4-3.3：候选行 padding = **12（上下 space_3）/ 16（左右 space_4）**。
-            // ⚠ 改前是「左右 space_3、上下 0」（v1 口径，行高靠 minimumHeight 45.8 撑）。
-            //   方向 B 的行高由「内边距 + 34dp chip」自然给出 = 12+34+12 = 58dp，
-            //   minimumHeight 52 只作下限（无障碍大字号时仍有保障）。
+            // 行内边距：上下 space_3、左右 space_4；行高 = 12+34(chip)+12 = 58dp，minimumHeight 52 只作下限。
             val p = dimenPx(R.dimen.space_4)
             val pv = dimenPx(R.dimen.space_3)
             setPadding(p, pv, p, pv)
@@ -1181,17 +658,9 @@ class FavPanel(
             if (!last) setBackgroundResource(R.drawable.fav_sug_row_line)
             isClickable = true
             isFocusable = true
-            /* ⚠ 2026-10-19 r8 · **A-5**：候选行以前只有 `＋`（ADDABLE 态）有文字替代；行本身的
-               「点行 = 直达该品种行情页」对读屏是**无声**的（dump 里行节点 content-desc 为空）。
-               稿 `四屏-自选页.html:213`/`:241` 逐字给 `aria-label="直达 PL00Y 行情页"` ⟹ 照稿补。
-               ⚠ 取**行代码**而不是中文名：同一列表里每行读起来才知道是哪一个品种。 */
+            // 补 contentDescription：行自身此前对读屏无声，取行代码而非中文名。
             contentDescription = "直达 " + it.s + " 行情页"
-            // 行态：整行换层 = 方向 B 的 --bg-surface-2（= colorSurface2）。
-            // ⚠ 走 setBackgroundColor 而不是再开一个带线的 drawable —— 这是对照表 §5.2 骨架的写法；
-            //   副作用（该行底边发丝被实色底覆盖）在「已加入」那一行上，
-            //   即整行换层时本来就不该再有一条分隔线，视觉无落差。
-            //   ⚠ 色名 2026-10-16 t51 由 colorInput 换成 **colorSurface2**（方向 B 的命名，
-            //     两值相等 #EDF1F6/#1E242D，只换名字不换色 —— 便于下一轮按语言层读代码）。
+            // 整行换层 = colorSurface2（setBackgroundColor，不再开带线 drawable：换层行本来就不该有分隔线）。
             if (st == SugState.ADDED) setBackgroundColor(act.attrColor("colorSurface2"))
         }
         val pick = LinearLayout(act).apply {
@@ -1206,22 +675,19 @@ class FavPanel(
             text = it.s
             textSize = TS(R.dimen.fs_title)
             setTextColor(act.attrColor("colorInk"))
-            typeface = resources.getFont(R.font.plex_mono_medium) // 2026-10-22 t2（R-34 / C-40）：稿 .fav-sug__code = var(--font-mono) + --fw-medium(500) ⟹ 取 IBM Plex Mono 500 面（与稿同一份字节）；用户裁定：保留等宽
-            letterSpacing = 0.03f                               // 对照表 §6-D10：Android 的 letterSpacing 单位也是 em
+            typeface = resources.getFont(R.font.plex_mono_medium) // 取 IBM Plex Mono 500 面（与稿同源）；用户裁定保留等宽
+            letterSpacing = 0.03f                               // letterSpacing 单位是 em
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             minWidth = sugSymMaxW                            // 徽标列真正对齐：代码列吃固定宽度，不随代码长短抖动
             maxWidth = sugSymMaxW
             paint.isSubpixelText = true
-            fontFeatureSettings = "tnum"                        // 对照表 §6-D9：上下行代码右缘对齐
+            fontFeatureSettings = "tnum"                        // tnum：上下行代码右缘对齐
         }
         val tg = TextView(act).apply {
-            // 2026-10-14：候选行第二列——中文名与市场标签。
-            //   市场标签（币/贵金/A股/美股/港股/韩股/商品/美债 …）不再与中文名用「·」拼成整行文字，
-            //   而是拆成**徽标**（fav_badge 中性描边 pill），与自选行 badge 的版式保持一致；
-            //   中文名仍走文字列，市场标签走徽标，两块不再混在一个 TextView 里。
+            // 第二列：中文名走文字列、市场标签走徽标，两块不再拼进一个 TextView。
             val nm = MktSuggest.favName(it.s).trim()
-            val mk = it.tag?.trim().orEmpty()
+            val mk = it.tag.trim()
             val marketTags = setOf("币", "贵金", "美股", "韩股", "商品", "美债", "不支持")
             val isMarket = mk in marketTags
             text = when {
@@ -1232,16 +698,8 @@ class FavPanel(
             }
             textSize = TS(R.dimen.fs_note)
             setTextColor(act.attrColor("colorSub"))
-            // 徽标列对齐：市场品种时，把第二列的文字区固定成与所有市场行相同的宽度,
-            // 这样紧随其后的市场徽标（美股/港股/...）的起笔位置完全一致；
-            // 4 字的品种名（超威半导体）也要能完整显示，故从 52dp 提到 60dp。
-            //
-            // ⚠⚠ 2026-10-14 用户实报「ARM 的徽标没和其他行对齐」—— 根因就在下面那句 GONE：
-            //   市场行**没中文名**时（ARM/IBM 按 2026-10-13 裁定显示代码，favName 返回空串）
-            //   文字列被判 GONE ⟹ LinearLayout 连它的 60dp 宽 + space_2 左距一起跳过 ⟹
-            //   徽标左移一整列，与 AMD（超威半导体）那行的徽标起笔差 ~60dp。
-            //   ⟹ 市场行的文字列**恒占位**：有名显名、没名留空占位（仍是 60dp + space_2），
-            //     徽标起笔只由固定列宽决定，与「有没有中文名」无关；非市场行维持原样（空则收起）。
+            // 徽标列对齐：市场品种把文字区固定成同一宽度（60dp，容得下 4 字名），
+            // 市场行恒占位（无名留空），徽标起笔只由列宽决定。
             val marketNameW = dp(60f).toInt()
             val nameW = if (isMarket) marketNameW else sugTagMaxW
             maxLines = 1
@@ -1253,12 +711,9 @@ class FavPanel(
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dimenPx(R.dimen.space_2) }
             if (text.isEmpty() && !isMarket) visibility = View.GONE
         }
-        // 市场标签徽标：与自选行 badge 同形（方向 B §2.4-3.9：colorSurface2 实底药丸 + ink-sub 字，无描边）。
-        // ⚠ 2026-10-28 t2 · 字号/内边距按 Oct-28 稿收档（theme.css:631-642 对 `.fav-badge` 与
-        //   `.fav-sug__badge` 是**同一条规则**）：fs_note(12sp) → **fs_micro(11sp)**、
-        //   内边距 → `1px var(--sp-1)`（左右 4dp / 上下 1dp）。自选行的徽章同步改（见 createRowShell 的 bd）。
+        // 市场标签徽标与自选行 badge 同形：colorSurface2 实底药丸 + ink-sub 字，fs_micro / 上下 1dp、左右 space_1。
         val marketBadge: TextView? = run {
-            val mk = it.tag?.trim().orEmpty()
+            val mk = it.tag.trim()
             val marketTags = setOf("币", "贵金", "美股", "韩股", "商品", "美债", "不支持")
             if (mk !in marketTags) null else TextView(act).apply {
                 text = mk
@@ -1266,24 +721,12 @@ class FavPanel(
                 setTypeface(tfSemi)                      // 方向 B §6.7 徽标 = 600
                 setTextColor(act.attrColor("colorSub"))
                 maxLines = 1
-                // 方向 B §6.7：徽标 = surface-2 实底药丸（改前是 fav_badge 的「透明底 + 1dp 描边 + r4」）
+                // 徽标 = surface-2 实底药丸（不再是透明底 + 1dp 描边 + r4）。
                 background = pill(act.attrColor("colorSurface2"))
                 val ph = dimenPx(R.dimen.space_1)        // 稿 padding: 1px var(--sp-1)
                 val pv = dp(1f).toInt()
                 setPadding(ph, pv, ph, pv)
-                /* ⚠⚠ 2026-10-19 r8 · **A-2**：徽标**不许被尾巴挤到截字**（基线：点＋前 110px=40.0dp 完整
-                   「美股」，点＋后 80px=29.1dp 只剩「美」且**无省略号**，见走查 04 报告 §4-R3）。
-                   根因：`pick` 是 weight=1（拿到 EXACTLY 余量），徽标是 WRAP_CONTENT（只拿到
-                   AT_MOST 余量）⟹ 尾巴「已加入自选」chip 从 40dp 变宽到 84dp 时，徽标就被压 11.1dp。
-                   三件事一起做（合计让出 12dp ≥ 11.1dp 缺口）：
-                     ① 本徽标 `ellipsize = END`（**兜底**：真被挤到也不许「无省略号地裁字」）；
-                     ② `minWidth = 自然宽`（= ceil(measureText) + 2×徽标水平内边距；
-                        2026-10-28 起内边距 space_1(4dp) + 字 11sp ⟹ 2 字 CJK 实测 ≈30.0dp，
-                        改前是 space_2/12sp 的 40.0dp；缺口本来就已解决，这里仍保留 minWidth 兜底）
-                        ⟹ 徽标自身宽度**不随尾巴变宽而缩**，文字完整；
-                     ③ 徽标 leftMargin space_2(8dp) → space_1(4dp)、三态 chip leftMargin space_3(12dp)
-                        → space_1(4dp)：这两条**间距**是本机画框（392.7dp）比稿（412px）窄 4.7% 的适配，
-                        登记在施工报告 §6；**不写死文本宽度、不动 sugSymMaxW/marketNameW 两个代码真值**。 */
+                // 徽标不许被尾巴挤到截字：ellipsize=END 兜底 + minWidth 锁自然宽，leftMargin 取 space_1。
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 val badgeNatW = Math.ceil(paint.measureText(mk).toDouble()).toInt() + 2 * ph
                 minWidth = badgeNatW
@@ -1299,21 +742,11 @@ class FavPanel(
 
         val tail: View = when (st) {
             SugState.ADDABLE -> TextView(act).apply {
-                /* ⚠⚠ 2026-10-14 t5 修复（t2 复验 F2）：**由 Button 改成 TextView**。
-                   原实现用 Button，显式 minWidth/minHeight=32dp + insets=0 **都不管用** ——
-                   设备实测仍是 242×132px（88×48dp）：Button 自己的测量把 48dp 最小高度钉死了
-                   （Row 的 48dp 被它顶到 132px，比「已加入自选」chip 的 84px 高出一截）。
-                   改成 TextView 是**合同给的备选方案**，也是这里唯一与 chip 同构的做法：
-                   三态尾巴因此都是「TextView + 自带背景 + minWidth/minHeight=32dp + space_3 内边距」，
-                   同高 84px，可加行回落到 48dp(=126px)。
-                   ⚠ 仍是可点控件：clickable/focusable 显式打开（TextView 默认都不开），
-                     contentDescription 与无障碍语义**逐字保留**（对照表 §4「保留不动」）。 */
+                // 用 TextView 不用 Button：Button 的 48dp 最小高会顶高整行；三态尾巴同构（minWidth/minHeight 32dp、space_3 内边距）。
                 text = "＋"
                 textSize = TS(R.dimen.fs_title)
                 setTypeface(tfSemi)
-                // 方向 B §2.4-3.9：`＋` = **主色实底药丸 + on-accent 字**（唯一可点）。
-                // ⚠ 改前是「透明底 + 1dp colorPrimary 描边 + colorPrimary 字」（fav_sug_add.xml，v1 档）——
-                //   方向 B 把可加态从「描边幽灵」升级成**实底**，三态一眼可分：实底=可点 / 浅底=已加入 / 内嵌=惰性。
+                // ＋ = 主色实底药丸 + on-accent 字，唯一可点：实底=可点 / 浅底=已加入 / 内嵌=惰性。
                 setTextColor(act.attrColor("colorOnPrimary"))
                 background = pillPressed(act.attrColor("colorAccentFill"), act.attrColor("colorAccentPressed"))
                 contentDescription = "添加到自选：" + it.s
@@ -1327,10 +760,7 @@ class FavPanel(
                 val lp = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT)
-                /* ⚠ 2026-10-19 r8 · **A-2**：三态 chip 的左距 space_3(12dp) → space_1(4dp)。
-                   与徽标 leftMargin（8→4dp）合计让出 12dp，抵消 ADDED 态的行内缺口 11.1dp
-                   （走查 04 报告 §4-R3 的算术），使徽标在「已加入自选」态仍保有 40.0dp 自然宽。
-                   登记：本机画框 392.7dp vs 稿 412px 窄 4.7%（与 t12 的既有登记同源）。 */
+                // 三态 chip 左距 space_1(4dp)：与徽标 leftMargin 合计让出 12dp，抵住 ADDED 态的 11.1dp 缺口。
                 lp.leftMargin = dimenPx(R.dimen.space_1)
                 layoutParams = lp
             }
@@ -1338,9 +768,7 @@ class FavPanel(
                 text = "已加入自选"
                 textSize = TS(R.dimen.fs_note)
                 setTypeface(tfSemi)
-                // 方向 B §2.4-3.9：已加入 = **主色浅底药丸 + accent 字**（非可点）。
-                // ⚠ 这一格是**全局最薄文字对比度 4.51:1**（浅色，方向 B 交接 §4.2-④ 已登记）——
-                //   按登记**不另改**：字色仍是 colorAccentText、底仍是 colorAccentSoft。
+                // 已加入 = 主色浅底药丸 + accent 字，非可点；全局最薄对比度 4.51:1，已登记不另改。
                 setTextColor(act.attrColor("colorAccentText"))
                 background = pill(act.attrColor("colorAccentSoft"))
                 val p = dimenPx(R.dimen.space_3)
@@ -1348,10 +776,7 @@ class FavPanel(
                 gravity = Gravity.CENTER
                 minWidth = sugChipMin
                 minHeight = sugChipMin
-                /* ⚠ 2026-10-19 r8 · **A-4**：ADDED 态原来**没有** contentDescription ⟹ dump 里
-                   `content-desc` 从 `＋` 的「添加到自选：AAPL」变成**空串**（走查 04 §4-R3 自采）。
-                   稿 `四屏-自选页.html:375` 逐字要求 `aria-label = '已加入自选：' + code` ⟹ 补文字替代。
-                   非可点这一点**不变**（纯反馈，无 clickListener/selector）。 */
+                // 补 contentDescription（纯反馈，无 clickListener/selector）。
                 contentDescription = "已加入自选：" + it.s
             }
             SugState.IN_LIST -> TextView(act).apply {
@@ -1365,14 +790,12 @@ class FavPanel(
                 gravity = Gravity.CENTER
                 minWidth = sugChipMin
                 minHeight = sugChipMin
-                // ⚠ 2026-10-19 r8 · **A-4**：与 ADDED 同病，一并补（稿 `:222` 的
-                //   `aria-label="已在自选：PL00Y"` 同构）。
+                // 与 ADDED 相同：补 contentDescription。
                 contentDescription = "已在自选：" + it.s
             }
         }
         if (tail.layoutParams == null) {
-            // ADDED / IN_LIST 两个 chip 没自带 LayoutParams，这里补上左距。
-            // ⚠ 2026-10-19 r8 · A-2：由 space_3(12dp) 改 **space_1(4dp)**（与＋同批，理由见 ＋ 处的注释）。
+            // ADDED / IN_LIST 两个 chip 没自带 LayoutParams，这里补左距（space_1）。
             tail.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dimenPx(R.dimen.space_1) }
@@ -1389,14 +812,8 @@ class FavPanel(
         return row
     }
 
-    // ---------- 左滑删除层退役（2026-10-06，随 RecyclerView 化一起拆掉）----------
-    // 用户 2026-10-01 先裁定「改成左滑」取代长按，又在 2026-10-05 裁定改回
-    // 「长按 → 悬浮菜单 → 删除」。侧滑手势与「点行进行情」共用点击通道，
-    // 在真机触摸噪声下互相抢事件（「只有名字和收益率能点进去」正源于此）。
-    // RecyclerView 下删除入口只有一处：itemView 长按 → askDelete 菜单。
-    // armSwipe/swipedSym/swipeW 四件套与行内的 del 层、wrap 容器一并删除。
-    // askDelete 弹窗一并退役（2026-10-06 用户选定 C 版行内确认）：
-    // 删除入口只有一处 —— itemView 长按展开确认条 → [删除]。
+    // ---------- 删除交互（入口只有一处）----------
+    // 行根长按 → 行内确认条 → [删除]。侧滑与长按 600ms、askDelete 弹窗均已退役，勿加回。
 
     /** 稿 L395: 零值渲染 "0.00%" **不加 + 号** —— "+0.00%" 是 App 自己的加法。 */
     private fun fmtPct(v: Double): String =
@@ -1405,42 +822,19 @@ class FavPanel(
     /** 稿 L374 zero = !none && Math.abs(dist)<1e-9 */
     private fun isZero(d: DistR?): Boolean = d != null && d.ok && Math.abs(d.pct) < 1e-9
 
-    /** 稿 L375-376 stale/weak 同源。阈值沿用 paintDist 里既有的 60s(t116), 不擅自改。 */
+    /** stale/weak 同源，阈值 60s（沿用 paintDist 既有值，勿擅自改）。 */
     private fun isStale(d: DistR?): Boolean =
         d != null && d.ok && d.ts > 0L && System.currentTimeMillis() - d.ts > 60_000L
 
-    /**
-     * t295 稿 L377 到 L380 的 flag 四态, 抽成 flagOf(文字) + paintFlag(画字)。
-     * **两处同源**: flagTv 画不画得出, 与行高走 11 还是 16(稿 L384)读的是同一个判据;
-     * 合成两套判据就会出现「画出来了但行没变高」这种自相矛盾。
-     *
-     * ⚠ paintFlag 必须在 dc.tag 挂好之后调用 ——
-     * 改前这段逻辑写在 paintDist 里, 而 paintDist 在 dc.tag = flagTv **之前**就被调用,
-     * `dc.tag as? TextView` 恒为 null ⟹ 整段是死代码, t173 起 flag 一次都没画出来过。
-     */
-    // 稿 L377 逐字: none → 「—无源」, **没有**第二种 none 文案。
-    // 改前是「有 why 就用 why」(FavDist 的 —超时 / —无支撑, 见 FavDist.kt:165/241/249),
-    // 那是 App 自己更细的分类, 稿里没有; 本轮以稿为准。
-    // why 并没有丢: 源状态行那一句仍按真实失败原因逐字报(见 paintSrcRow)。
-    //
-    // ⚠️ **pending 第四态「待取数」是稿子新增（t35 移植, 2026-09-30 用户裁定）**：
-    //   原裁定：「新增行显示「— + 待取数」，**绝不标红**」。
-    //   App 原来只有三态 ⟹ **一条正在取数的行会显示「—无源」**，
-    //   而那不是「没源」是「**还没取到**」—— 语义完全相反，而且它被当成缺源标红，
-    //   属于**误报**。所以必须把「还没取到」和「真的没有」分开。
-    //   **放在 none 之前**：pending 时 d 必然是 null，若排在 none 之后就永远走不到。
-    //   ⚠️ 顺序敏感：**stale 必须先于 zero**（稿 L378 在 L379 之前）。
-    //     这会让 dist≈0 的行显示「旧 N 小时前」而不是「支撑上线」——
-    //     **这是照 App/稿的代价、不是退化**：一行不可能同时既是「陈旧」又是「支撑线上」。
+    /** flag 四态拆成 flagOf(文字) + paintFlag(画字)：flagTv 是否画出与行高读同一个判据。
+     *  paintFlag 必须在 dc.tag 挂好之后调用，否则整段是死代码。 */
+    // none 文案只有「—无源」；pending 第四态「待取数」必须排在 none 之前——pending 时 d 必为 null，
+    // 否则「还没取到」会被当成「没有」并误标红。
     private fun flagOf(d: DistR?, pending: Boolean = false): String = when {
         pending           -> "待取数"
         d == null || !d.ok -> "—无源"
-        // ⚠ 2026-10-27 用户裁定：**自选行不再显示「旧 N 分钟前」**（原稿 L378 那一档）。
-        //   理由：列表每行都挂一条年龄太吵；数据新鲜度改到**行情页价格卡右上那行**显示
-        //   （见 MktPanel.t2AgeLabel / t102PaintSourceRow）。
-        //   ⚠ 连带：原「stale 必须先于 zero」的次序随之作废 —— 距支撑为 0 的旧值现在落到
-        //     「支撑线上」。isStale() 保留（已无调用点，但它是「多久算旧」的唯一判据，
-        //     删它要连带改 60s 阈值，属另一件事）。
+        // 行内不再显示「旧 N 分钟前」：新鲜度在行情页价格卡显示；「stale 必须先于 zero」的次序作废。
+        // isStale() 保留：它仍是屏底计数行「实时数」的判据（60s 阈值，别改）。
         isZero(d)         -> "支撑线上"                                // 稿 L379
         else              -> ""
     }
@@ -1452,75 +846,30 @@ class FavPanel(
         fv.visibility = if (txt.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    // 胶囊dc(照稿.i.dist):ok且pct>=0绿#0aa182=现价在第一支撑上方,
-    // pct<0红#f23645=跌破(取价格上方最近支撑,负值);min-width104/pad9×12/r9/白字17粗;
-    // 无数据'…'或失败why为纯文本15px ink无底色
-    /** @param pending 该行是否**正在取数**（t35 移植的「待取数」第四态）。
-     *  传下去只为让 flagOf/paintFlag 知道「这是还没取到，不是没有」，
-     *  **不改变这里的任何取值/配色分支** —— 避免第四态顺带改掉既有渲染。 */
+    // dc 取值口径：pct>0 → colorPrimary；pct<0 → colorFaint（不染跌红）；pct==0 → colorInk。
+    // 无底色、无圆角药丸、无 minWidth；无值时写「—」+ colorFaint。
+    /** @param pending 该行是否正在取数：只让 flagOf/paintFlag 区分「还没取到」，不改变取值/配色分支。 */
     private fun paintDist(dc: TextView, d: DistR?, pending: Boolean = false): TextView {
         if (d == null || !d.ok) {
-            // 稿 v2.html:1119 无值文案「—无源」(该 flag 由 paintFlag 画在第二行)
-            // + v2.html:1214-1216 以 --ink3 渲染。
+            // 无值文案「—无源」由 paintFlag 画在第二行，以 --ink3 渲染。
             dc.text = "—"
-            // ⚠ 稿 v2.html:1195 `color: blankD ? 'var(--ink3)' : distColor(r.dist)` ——
-            //   **blankD 这一档必须显式给色**。改前这里**一次都没设过颜色**, dc 是刚 new 出来的
-            //   TextView, 于是沿用主题默认 textColor(比 --ink3 深), 与同行的「—」(colorFaint) 不同深浅。
+            // blankD 这一档必须显式给色：否则沿用主题默认 textColor，与同行的「—」(colorFaint) 不同深浅。
             dc.setTextColor(act.attrColor("colorFaint"))
             paintFlag(dc, d, pending)
             return dc
         }
-        if (d != null && d.ok) {
-            // 过期标记走**行内「旧 N 分/时前」**(t173 起;稿 stale 行同样标「旧 …」),
-            // **不再把"·旧值"塞进气泡**——那会把 96px 的胶囊撑到换行(稿 :164 注释原话)。
-            // 旧值整体弱化仍保留(稿 :167 .dist.stale:opacity .55),不让它冒充实时。
-            // t116:凡不是**本轮**取到的值(FavDist 走 SP 落盘,见 FavDist.kt:12/:118)一律标记为「旧」。
-        // 原来只有 >24h(STALE_MS)才弱化,于是 3 小时前的 SP 值会以**完全正常的面貌**出现——
-        // 这就是 SK海力士 +31.22% 那个数的来历:它**绕过了 raceOk 的诚实 hit=true 置位**。
-        // 阈值收紧到 60s:本次取到的值 ts 就是本轮,必然 < 60s。
-        val old = d.ts > 0 && System.currentTimeMillis() - d.ts > 60_000L
+        if (d.ok) {
             val base = fmtPct(d.pct)
-            // t173 缺陷 B:上标小「旧」改成【行内】(稿 L371 / L378 stale 标「旧 6 小时前」)。
-            // 只带「旧」不带年龄是另一个骗法:看不出旧了多久。
-            // 稿 L397-399: 数字一行, flag 另起一行(flagTv)。
-            // 改前是 base + " " + t114Ago(...), 挤在一个 maxLines=1 的 TextView 里 ⟹ 被截断。
+            // 数字一行，flag 另起一行（flagTv）。
             dc.text = base
-            // 稿 L377 到 L380 flag 四态: none 走上面那个 early return;
-            // stale 带「旧」前缀 —— 只写「6 小时前」看不出是"旧了"还是"刚更新";
-            // zero 标「支撑线上」。
+            // flag 四态：none 走上面的 early return；zero 标「支撑线上」；stale 档不显示。
             paintFlag(dc, d, pending)   // 稿 L378 前缀 / L379 零值, 逻辑集中在 paintFlag
-            // ⚠⚠ 稿**没有对 stale 行用 alpha**。全稿 `opacity` 只出现 3 处, 且没有一处落在自选行:
-            //   v2.html:14 `.segsw:active{opacity:.6}`（按压态）
-            //   · v2.html:50 假状态栏的信号格 SVG
-            //   · v2.html:1485 搜索候选行「已在自选」时的那一行。
-            // ⚠ 稿把 stale 的提示**只放在第二行的 flag 文字**里, 三格数字本身不降色:
-            //   v2.html:1117-1122 `stampTxt = ... Date.now()-valAt>STALE_MS ? '旧 '+agoTxt(valAt) : ...`
-            //   在 v2.html:1214-1216 以 --ink3 渲染;
-            //   而 v2.html:1194 / 1198 / 1202 三格的 color 判据里**压根没有 stale 这一项**。
-            //   ⟹ App 的 old→colorFaint 是 t116 的【有意偏离】(旧值不许冒充本轮), 不是照稿,
-            //   改动前那句「弱化只通过各格的 color 走 ink3」引的是**已被推翻的旧稿**, 已删。
-            // 墓碑: 旧稿那条 `.dist.stale{opacity:.55}` 在**现行 v2 里已整体不存在**
-            //   (grep `opacity` 只剩上面 3 处, grep `trough` 零命中) —— 不要把它加回来。
-            // 改前这里是 `alpha = 0.55f`, 结果距支撑变 #A9ACB2 而同行另外三格是 #686C74 ——
-            //   同行深浅不一（t389）。
+            // 时效提示只放在第二行 flag 里，三格数字本身不降色，也不用 alpha 弱化旧值。
             dc.alpha = 1f
-            // t110 ② 距支撑改成**纯数字 21sp**,不再塞进绿色药丸。
-            // 涨跌语义由**颜色**承担(涨绿跌红),不是由底色块承担。
-            // t117:「旧」角标**只留一处** —— 上面的 insert(base.length,"旧")(t102 稿做法)。
-            // t116 我又追加了一段文本,两处都加 → 一行印两次「旧」。已删掉追加,只走上标。
-            // 旧值字色仍弱化,不拿涨跌色假装是本次的涨跌。
-            // ⚠ 2026-10-07 用户裁定「不喜欢获取到实时信息才变色」：新旧值同色，时效只看第二行flag文字。
-            //   旧值弱化整段删除（t116偏离的colorFaint），新值旧值都走同一套符号配色；无值仍走colorFaint。
-            {
-                // ⚠ 配色 = 稿 v2.html:964 逐字:
-                //     const distColor = d => d>0 ? 'var(--ac)' : d<0 ? 'var(--ink3)' : 'var(--ink)';
-                //   稿 v2.html:961-963 的口径原话:「距支撑不是涨跌，是离支撑还有多远」
-                //   「距支撑 正 = 主色紫 / 负 = 次级灰白」
-                //   ⟹ 正 = 紫, 负 = 灰白, 零 = 墨; **负值不染跌红**（红只属于涨跌, 见 v2.html:2551）。
-                //   token 映射见 res/values/attrs.xml 对照表:
-                //     --ac→colorPrimary · --ink→colorInk · --ink3→colorFaint。
-                //   改前是 `pct>=0 ? colorInk : colorRed`: 正值少了紫、**负值染了跌红**,
-                //   那条来自已被推翻的旧稿（正墨负红），本轮按 v2.html:964 补齐。
+            // 距支撑是纯数字（fs_title + BOLD），无药丸底色，涨跌语义由颜色承担；行内不标「旧」、不弱化。
+            run {
+                // 配色：正 = colorPrimary（紫），负 = colorFaint（灰白，不染跌红），零 = colorInk。
+                // 语义：距支撑不是涨跌，是离支撑还有多远（红只属于涨跌）。
                 dc.setTextColor(
                     when {
                         d.pct > 0 -> act.attrColor("colorPrimary")
@@ -1528,82 +877,41 @@ class FavPanel(
                         else -> act.attrColor("colorInk")
                     })
             }
-            // 2026-10-28 t2 · 字号收到 fs_title(16sp)：稿 `.fav-dist` = --fs-title（四屏-自选页.html:169-177）。
-            //   ⚠ bindRowShell 末尾会再写一次同一个值（它是最终写者），这里保持同源以免两处口径分叉。
+            // 字号 fs_title(16sp)；bindRowShell 末尾是最终写者，这里保持同源以免两处口径分叉。
             dc.textSize = TS(R.dimen.fs_title)
             dc.setTypeface(dc.typeface, Typeface.BOLD)
-            // ⚠ 删掉 minWidth=96dp 这个写死值: 它是"数字+时效挤一行"时代的遗产,
-            //   那个数还会和 dimens.xml 的 col_dist=112dp 打架(审计点过)。
-            //   列宽现在只由 cellLp 的 weight 档决定(稿 L348 的 1.2fr), 单一真相。
+            // 不设 minWidth：列宽只由 gridColLp 的 weight 决定。
             dc.maxLines = 1
             dc.setPadding(0, dp(8.6f).toInt(), 0, dp(8.6f).toInt())
             dc.background = null      // t110:去掉圆角药丸底色
-        } else {
-            // t260 稿 L397-399 / t170 基线: 无值时【值那一格留空】, why 走下面那条 flag 行。
-            // 原来这里 dc.text = d.why + fs_data(21sp) + BOLD, 把值格整个占了,
-            // 真机看着像个巨大的标题 —— 而稿要的是"数字一行、flag 另起一行"。
-            // 三态(—无源/—无支撑/—超时)的值本身没动, 只是换了它该在的位置。
-            dc.text = ""
-            dc.setTextColor(act.attrColor("colorFaint"))
-            dc.textSize = TS(R.dimen.fs_title)
-            dc.alpha = 1f
-            dc.setTypeface(dc.typeface, Typeface.NORMAL)
-            dc.background = null
-            dc.minWidth = 0
-            dc.maxLines = 1
-            dc.setPadding(0, 0, 0, 0)
-            // 走到这里说明没有值, 所以 flagTv 那条第二行归 why 用(与上面的时效互斥)
-            paintFlag(dc, d, pending)   // 稿 L372 无源态; why 的具体文案已在 paintFlag 里优先
         }
         return dc
     }
-    /**
-     * 稿 v2.html:1210 第二行的**徽章**逐字是 `{r.badge || r.ty}` —— 恒为**市场类型**。
-     *
-     * ⚠ 2026-10-02 改：原实现在 `t=="kr"` 时返回中文名，那是**标题还没改成中文名之前**
-     *   的补偿（那时标题=代码，KR 的中文名只能塞进徽章位）。现在标题恒为中文名，
-     *   韩股中文名已在标题行，徽章再放一遍就是重复 ⟹ 恒返回市场类型，照稿。
-     */
-    private fun favSubLine(t: String, cn: String): String = FavStore.tag(t)
+    /** 行第二行的徽章：恒为市场类型，不放中文名（中文名已在标题行）。 */
+    private fun favSubLine(t: String): String = FavStore.tag(t)
 
-    /* ⚠⚠ 2026-10-28 t2 · **列网格改成四等分**（Oct-28 稿 §5 `.fav-grid`，四屏-自选页.html:116-125）
-     *
-     *   稿逐字：`display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); column-gap: 0`
-     *           + `.g-name/.g-dist/.g-gain/.g-ratio { min-width: 0; width: auto }`
-     *   ⟹ 四列等分、列间零间隙；表头（page_fav.xml 的 fav_head）与行内用的是**同一个网格**。
-     *   LinearLayout 的等价表达 = 每个列容器 `width = 0 + weight = 1`（见 gridColLp）。
-     *
-     *   ⚠ 改前是 v2 稿的 `GRIDR = '88px 88px 76px 56px'`「四列定死 + 三条 space-between 间隙」
-     *     （COL_NAME/COL_DIST/COL_GAIN/COL_RATIO + gapView）。Oct-28 稿把它整体改成等分网格 ⟹
-     *     定死列宽与三条 gap 一并退役：那套做法下「表头 88/88/76/56」与「行内同值」是**两份数**
-     *     靠人工同步，等分之后两边都只是 weight=1，物理上不可能再漂。
-     *
-     *   ⚠ 可用宽度（fitTextScale 的判据，见 bindRowShell）：
-     *     屏幕宽 − 页面列左右 padding(space_2×2) − 行内左右 padding(space_1×2)，再四等分。
-     *     行根与页面列都是 match_parent，所以这个算式与真机布局逐像素一致。
-     *     ⚠ 改前数值列传的是定死列宽 dp(COL_DIST)=88dp / dp(COL_GAIN)=76 / dp(COL_RATIO)=56；
-     *       本轮等分后每列 ≈ 92.18dp（392.73 − 16 − 8 = 368.73 / 4），且**与屏幕宽度联动**，
-     *       不再是一个固定数。 */
+    /* 列网格等分：表头（page_fav.xml 的 fav_head）与行内用同一份几何 = 每列 width=0 + weight=1。
+     *  可用宽度 = 屏幕宽 − 页面列左右 padding(space_2×2) − 行内左右 padding(space_1×2)，再四等分；
+     *  三列（品种 : 距支撑 : 步长阈值）总权重仍是 4 ⟹ 两个数值列各占四分之一，colW 判据不变。 */
 
     /** 四等分网格的一列：`width=0 + weight=1`（= 稿的 `minmax(0,1fr)`）。 */
     private fun gridColLp() =
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
 
-    /** 四等分后每列的可用宽度（px）。见上方注释里的算式。 */
+    /** 品种列 width=0 + weight=2（三列 2:1:1）：与 gridColLp ×2 合计仍是 4 个权重单位，
+     *  两个数值列各占四分之一（= colW），与 page_fav.xml 表头 weight 2:1:1 逐格相等。 */
+    private fun nameColLp() =
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f)
+
+    /** 每列可用宽度（px）。见上方算式。 */
     private val colW: Int get() {
         val usable = act.resources.displayMetrics.widthPixels -
             2 * dimenPx(R.dimen.space_2) - 2 * dimenPx(R.dimen.space_1)
         return usable / 4
     }
 
-    // 距离列rq>dc胶囊];点行直达行情,**长按删**(2026-10-01 用户裁定长按菜单,取代左滑600ms;
-    // 2026-10-06 侧滑删除层整体退役,见下)。
-    // ⚠ 2026-10-06 RecyclerView 化:建壳一次、绑定多次,点/长按只挂 itemView。
-    //   手拼 LinearLayout 时代,行内 TextView 的样式(autosize/tooltip/ellipsize)会悄悄
-    //   把触摸吃掉,「只有名字和收益率能点进行情」就是这么来的;加上 armSwipe 的手势
-    //   状态机共用点击通道,修一处漏一处。RecyclerView 下一行就是一个 ViewHolder,
-    //   子控件全部不可点击不可获焦,触摸只到 itemView —— 这一类问题从结构上消失。
-    //   取数线(FavDist/熔断/缓存/refreshFavDist/排序/空态/计数行)一律不动,只换显示层。
+    // 行 view：建壳一次（createRowShell）、绑数据多次（bindRowShell）。
+    // 点/长按只挂行根 root，子控件全部剥掉点击与焦点，触摸一律到行根。
     private class RowShell(
         val root: LinearLayout,
         val fname: TextView,
@@ -1611,9 +919,9 @@ class FavPanel(
         val codeTv: TextView,
         val fsub: LinearLayout,
         val dc: TextView,
-        val gc: TextView,
-        val rc: TextView,
-        // C 版行内确认条(2026-10-06 用户选定):平时 GONE,长按才展开。
+        // 第三列「步长阈值」值格（表头 fav_sort_step 下方那一列）。
+        val sc: TextView,
+        // 行内确认条：平时 GONE，长按才展开。
         val strip: LinearLayout,
         val stripTxt: TextView,
         val stripCancel: TextView,
@@ -1624,30 +932,20 @@ class FavPanel(
 
     /** 建行壳:只搭结构、不填数据(数据走 bindRowShell)。子控件全部剥掉点击与焦点。 */
     private fun createRowShell(): RowShell {
-        // 稿 L384 行容器: padding: flag ? '11px 16px' : '16px' + borderBottom '1px solid var(line)'。
-        // 首帧默认按无 flag 的 16dp 建,bind 时按实际 flag 重算(见 bindRowShell)。
+        // 行容器 padding：flag ? 11dp : 16dp；首帧按无 flag 建，bind 时按实际 flag 重算。
         val ph = dp(16f).toInt()
-        // 行内容(横向四列)。外层再包一个纵向 root,下面挂行内确认条。
+        // 行内容（横向列）；外层再包一个纵向 root，下面挂行内确认条。
         val content = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            // ⚠ 2026-10-06 内边距只能有一处：行高与横向内缩**全部**由外层 root 的
-            //   setPadding(ph, pv) 承担（见 bindRowShell），这里必须全部归零。
-            //   换容器时这里留了横向 ph，加上 bind 里 root 的 ph ⟹ 横向也 double 了，
-            //   列全被往中间挤 —— 这就是"原来排版好好的，换完组件全挤在一起"。
-            //   纵向归零是上一轮修的，横向是这一轮补的，两次才算完。
-            // ⚠ 2026-10-06 线也只能有一处：borderBottom 搬到外层 root 上（见下），
-            //   这里不再画线。线画在没有内边距的内层底边 ⟹ 字下面几乎贴线、
-            //   线下面却是下一行的整段 pv —— 用户原话「上方的留白根本就没有」。
-            //   线跟着有内边距的外层走，上下才是同一把尺子。
+            // 内边距只能有一处：行高与横向内缩全部由外层 root 的 setPadding(ph, pv) 承担，这里必须归零，
+            // 否则横向 double、列全被挤向中间。
+            // 线也只能有一处：borderBottom 画在有内边距的外层 root 上。
             setPadding(0, 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT)
-            // ⚠ 2026-10-06 这里必须 NOT clickable：点击/长按的唯一主人是外层 root。
-            //   content 若 clickable=true 会把触摸就地吃掉（它自己又没挂监听），
-            //   事件到不了 root ⟹ 点行没反应。这正是之前「只有某几格能点」同一病根，
-            //   换容器时把旧 row 的 clickable 原样搬了过来，亲手复活了它。
+            // 这里必须 NOT clickable：点击/长按的唯一主人是外层 root；content 若 clickable 会把触摸就地吃掉。
             isClickable = false
             isFocusable = false
         }
@@ -1661,21 +959,21 @@ class FavPanel(
         }
         val fcol = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            // 2026-10-28 t2：等分网格的第一列（稿 `.g-name`，四屏-自选页.html:116-125）。
-            layoutParams = gridColLp()
+            // 等分网格的第一列（品种列）。
+            layoutParams = nameColLp()
             isClickable = false
             isFocusable = false
         }
         val fname = TextView(act).apply {
             setTypeface(typeface, Typeface.BOLD)
-            // 稿 index.html:165-179:品种名/代码/徽标一律 nowrap + 超长省略号。
+            // 品种名/代码/徽标一律 nowrap + 超长省略号。
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             isClickable = false
             isFocusable = false
         }
         fcol.addView(fname)
-        // 第二行容器(照稿 v2.html:1208): 徽标 + 代码(+右端时间戳) 同一行,充满品种列。
+        // 第二行容器：徽标 + 代码同一行，充满品种列。
         val fsub = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1683,38 +981,28 @@ class FavPanel(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT)
             p.topMargin = dp(4f).toInt()          // 稿 v2.html:1208 marginTop:4
-            // ⚠ 2026-10-06 撤掉上一轮加在这里的 bottomMargin 4dp。
-            //   那一刀是为了"徽标不贴线"临时垫的，但只垫了下面 ⟹ 上下不对称，
-            //   用户实机报"分隔线上下留白不对称"。行底呼吸本来就由整行 pv 承担，
-            //   这里再垫就是第二套说法。回到稿原样：只有 topMargin。
+            // 行底呼吸由整行 pv 承担，这里只留 topMargin（不再额外垫 bottomMargin）。
             layoutParams = p
             isClickable = false
             isFocusable = false
         }
-        // ⚠ t8 照稿 A1②:第二行的品类徽章。
-        //   2026-10-16 t51 · 方向 B §2.4-3.9 / §6.7：徽标从「透明底 + 1px 中性描边 + r4」改成
-        //   **colorSurface2 实底药丸（r999）+ ink-sub 字 + 600**（与候选行的市场徽标同一配方）。
-        //   值仍走 ?attr/，明暗两态自动成立。
-        //   ⚠ 2026-10-28 t2 · **字号与内边距按 Oct-28 稿收档**（theme.css:631-642
-        //     `.fav-badge, .fav-sug__badge { padding: 1px var(--sp-1); font-size: var(--fs-micro);
-        //     line-height: var(--lh-micro); font-weight: var(--fw-semibold) }`）：
-        //       改前 = fs_note(12sp) + 左右 space_2(8dp) / 上下 2dp（档外值）
-        //       现在 = fs_micro(11sp) + 左右 space_1(4dp) / 上下 1dp
+        // 第二行品类徽章：colorSurface2 实底药丸（r999）+ ink-sub 字 + 600，走 ?attr/ 明暗两态自动成立；
+        // 字号 fs_micro(11sp)、内边距上下 1dp、左右 space_1(4dp)（与候选行徽标同一条规则）。
         val bd = TextView(act).apply {
             setTextColor(act.attrColor("colorSub"))      // 方向 B --ink-sub
             textSize = TS(R.dimen.fs_micro)              // 稿 --fs-micro = 11sp
             setTypeface(tfSemi)                          // 方向 B §6.7 徽标 = 600
             maxLines = 1
-            val ph = dimenPx(R.dimen.space_1)            // 稿 padding: 1px var(--sp-1)
+            val padH = dimenPx(R.dimen.space_1)          // 稿 padding: 1px var(--sp-1)
             val pv = dp(1f).toInt()
-            setPadding(ph, pv, ph, pv)
+            setPadding(padH, pv, padH, pv)
             background = pill(act.attrColor("colorSurface2"))
             isClickable = false
             isFocusable = false
         }
         fsub.addView(bd)
         val codeTv = TextView(act).apply {
-            // A-share exchange prefix stays visible; HK padding is only applied in Tencent transport symbols.
+            // A股交易所前缀可见；港股补零只发生在腾讯传输符号里。
             setTextColor(act.attrColor("colorSub"))       // 稿 --ink2
             textSize = TS(R.dimen.fs_note)
             maxLines = 1
@@ -1722,12 +1010,8 @@ class FavPanel(
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                // ⚠ 2026-10-06 gap 由稿的 6 加到 8,有意偏离。
-                //   用户真机截图：徽标药丸的右边框压到了代码首字母(MSTR 的 M)。
-                //   根因是单位错配——徽标内边距与这个间距是 dp(**不跟**系统字号)，
-                //   而徽标字与代码字是 sp(**跟随**系统字号)：模拟器(1.0 倍字号)量着正好，
-                //   真机字号调大后两边向中间挤，5.7dp 就不够了。8dp 在 1.0 倍下只多一点气口，
-                //   在大字号下保住不重叠。另加 ellipsize：超长代码截断，不许顶出列宽。
+                // 徽标与代码间距取 8dp：徽标内边距是 dp（不跟系统字号）而徽标字与代码字是 sp（跟随），
+                // 大字号下 5.7dp 会挤到代码首字母；另加 ellipsize，不许顶出列宽。
                 marginStart = dp(8f).toInt()
             }
             isClickable = false
@@ -1735,10 +1019,10 @@ class FavPanel(
         }
         fsub.addView(codeTv)
         fcol.addView(fsub)
-        // t171 悬案E:时效画在【距支撑这一列下面】,dc 包一层纵向容器。
+        // 时效画在【距支撑这一列下面】，dc 包一层纵向容器。
         val dcol = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            // ⚠ t354 稿 v2.html:1193 右对齐(原居中是 App 自己的发挥,与稿相反)。
+            // 距支撑右对齐（稿 v2.html:1193）。
             gravity = Gravity.END or Gravity.CENTER_HORIZONTAL
             isClickable = false
             isFocusable = false
@@ -1752,9 +1036,8 @@ class FavPanel(
         val flagTv = TextView(act).apply {
             textSize = TS(R.dimen.fs_note)
             maxLines = 1
-            // 2026-10-28 t2：与上面的数字同一条右缘（稿 `.fav-cell--dist` 的 align-items: flex-end，
-            //   见 bindRowShell 里 dc.gravity 的注释）。改前是 CENTER（同样因为默认 MATCH_PARENT 宽，
-            //   实际表现为列心居中）。
+            // 与上面的数字同一条右缘（稿 `.fav-cell--dist` 的 align-items: flex-end）。
+            // 用 END 而非 CENTER：默认 MATCH_PARENT 宽下 CENTER 会落到列心。
             gravity = Gravity.END
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -1769,34 +1052,33 @@ class FavPanel(
         dcol.addView(dc)
         dcol.addView(flagTv)
         dcol.layoutParams = gridColLp()          // 2026-10-28 t2：等分网格的第二列（稿 `.g-dist`）
-        val gc = TextView(act).apply {
+        // 行内三格：品种 + 距支撑 + 步长阈值，与表头 page_fav.xml 的 weight 2:1:1 逐格相等（一个排序键 = 一个数据列）。
+        // 列等分（repeat(4,minmax(0,1fr)) + column-gap:0）⟹ 列间不插 spacer。
+        // 第三列：步长阈值值格，gravity END 与表头 fav_sort_step 对齐，值只读已落盘数据。
+        val scol = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            layoutParams = gridColLp()
+            isClickable = false
+            isFocusable = false
+        }
+        val sc = TextView(act).apply {
+            maxLines = 1
             textSize = TS(R.dimen.fs_title)
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setTypeface(typeface, Typeface.BOLD)
-            layoutParams = gridColLp()           // 第三列（稿 `.g-gain`）
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            isClickable = false
-            isFocusable = false
-        }
-        val rc = TextView(act).apply {
-            textSize = TS(R.dimen.fs_title)
+            setTextColor(act.attrColor("colorInk"))
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            layoutParams = gridColLp()           // 第四列（稿 `.g-ratio`）
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(8.6f).toInt(), 0, dp(8.6f).toInt())
+            background = null
             isClickable = false
             isFocusable = false
         }
-        // 2026-10-28 t2：四列**等分**（.fav-grid 的 repeat(4,minmax(0,1fr)) + column-gap:0）
-        //   ⟹ 列间不再插 space-between 的 spacer，顺序仍是 品种 / 距支撑 / 收益率 / 距离比。
+        scol.addView(sc)
         pick.addView(fcol)
         pick.addView(dcol)
-        pick.addView(gc)
-        pick.addView(rc)
+        pick.addView(scol)
         content.addView(pick)
-        // C 版行内确认条:平时 GONE,长按才展开。
-        // 「删除 {代码} {中文名}? [取消] [删除]」,眼睛不离开这一行。
+        // 行内确认条：平时 GONE，长按才展开 ——「删除 {代码} {中文名}? [取消] [删除]」，眼睛不离开这一行。
         val stripTxt = TextView(act).apply {
             textSize = TS(R.dimen.fs_title)
             setTextColor(act.attrColor("colorInk"))
@@ -1829,9 +1111,7 @@ class FavPanel(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ph, dp(10f).toInt(), ph, dp(10f).toInt())
-            // ⚠ 2026-10-06 底线只画在 root 上（见下），这里不画 ——
-            //   否则确认条展开时一行变两条线。
-            //   默认隐藏（bind 里按 showConfirm 重算，这里只是初始值）。
+            // 底线只画在 root 上，这里不画：否则确认条展开时一行变两条线；默认隐藏，bind 里按 showConfirm 重算。
             visibility = View.GONE
             // 条体本身吞掉点击(别冒泡到整行跳行情),两个按钮各自接管。
             isClickable = true
@@ -1841,14 +1121,9 @@ class FavPanel(
             addView(stripDel)
         }
         // itemView 根:纵向 = 行内容 + 确认条。
-        // ⚠ 2026-10-06 底线通栏线挂在**行根**上（稿:每一行下面都有一条）。
-        //   线必须跟着**有内边距**的容器走 —— 之前挂在无内边距的 content 底边，
-        //   字下面几乎贴线、线下面却是下一行的整段 pv，上下两把尺子。
-        // ⚠ 2026-10-28 t2 · 去卡片化后行根**不再有外缩**：页面列（page_fav.xml L154）自己吃
-        //   space_2，行内再吃 space_1（见 bindRowShell 的 ph）⟹ 行文字离屏边 12dp。
-        //   改前这里是 space_4 外缩（卡片的左右边界），列表改平铺后那 16dp 会多缩一档。
-        //   背景（底边发丝 / 末行无线）仍由 submitRows() 按「是不是最后一行」挂，
-        //   因为只有全量换数据时才知道末行是谁。
+        // 底线通栏线挂在**行根**上（稿：每行下面一条），线必须跟着**有内边距**的容器走。
+        // 行根不再有外缩：页面列自己吃 space_2，行内再吃 space_1 ⟹ 行文字离屏边 12dp。
+        // 背景（底边发丝 / 末行无线）由 submitRows() 按「是不是最后一行」挂。
         val root = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1859,17 +1134,16 @@ class FavPanel(
             addView(content)
             addView(strip)
         }
-        // 兜底:内容区所有后代都不接管点击与焦点(上面逐个设过,这里再扫一遍,
-        // 以后加新格子也不会漏)。确认条的两个按钮除外 —— 它们就是要点的。
+        // 兜底：内容区所有后代都不接管点击与焦点（以后加新格子也不会漏）；确认条两个按钮除外。
         stripClickable(content)
-        return RowShell(root, fname, bd, codeTv, fsub, dc, gc, rc,
+        // 收益率/距离比两格已退役 ⟹ RowShell 不带 gc/rc。
+        return RowShell(root, fname, bd, codeTv, fsub, dc, sc,
             strip, stripTxt, stripCancel, stripDel)
     }
 
-    /** 递归剥掉一棵子树里所有 View 的点击/长按/焦点接管(不含根自己)。
-     *  ⚠ 2026-10-13 补 isLongClickable=false：tooltipText 会自动把格子置为长可点，
-     *    长可点即使 clickable=false 也吞整次触摸（判长按）⟹ 收益率/收益比格子点不动。
-     *    根自己的长按删除不受影响（stripClickable 从来不动根）。代价：tooltip 悬浮说明失效。 */
+    /** 递归剥掉一棵子树里所有 View 的点击/长按/焦点接管（不含根自己）。
+     *  isLongClickable=false 是必须的：tooltipText 会把格子置成长可点，长可点即使 clickable=false
+     *  也吞整次触摸 ⟹ 带提示的格子点不动（代价：tooltip 失效）。 */
     private fun stripClickable(root: View) {
         if (root is ViewGroup) {
             for (i in 0 until root.childCount) {
@@ -1883,94 +1157,75 @@ class FavPanel(
         }
     }
 
-    /** 绑数据:原来 favRowView 里所有与 f/d/m 有关的赋值,原样搬到这里。 */
-    private fun bindRowShell(sh: RowShell, r: FavRow, pending: Boolean, showConfirm: Boolean) {
-        sh.boundSym = r.it.s
-        // 行高:flag 判据与 flagTv 同源 ⟹ 「flag 画出来了」与「行高跟着变了」不可能脱节。
-        val flagged = flagOf(r.d, pending).isNotEmpty()
-        // ⚠ 2026-10-28 t2 · 行内边距按 Oct-28 稿（四屏-自选页.html:143-148 `.fav-row { padding: sp-4 sp-1 }`）：
-        //   左右 space_4(16dp) → **space_1(4dp)**（卡片外缩退役后，页面列 space_2 承担那 8dp，
-        //   行文字离屏边 8+4 = 12dp，与表头、与屏底计数行同一条基线）；
-        //   垂直仍是 space_4(16)，带 flag 的行按 v1 既有补偿降到 space_3(12)
-        //   （目的是让带时效行的行高与普通行一致；稿 :144 只给了 sp-4 一个值，这条补偿不冲突）。
-        val pv = if (flagged) dimenPx(R.dimen.space_3) else dimenPx(R.dimen.space_4)
-        val ph = dimenPx(R.dimen.space_1)
-        sh.root.setPadding(ph, pv, ph, pv)
-        // 标题:有中文名用中文名,没有(币类 shortSym 即代码)才回落代码本身。
-        val cnName = MktSuggest.favName(r.it.s)
-        val showName = if (cnName.isNotEmpty() && cnName != r.it.s) cnName else r.it.s
+    private fun applyResolvedName(sh: RowShell, symbol: String, tag: String) {
+        val cnName = MktSuggest.favName(symbol)
+        val showName = if (cnName.isNotEmpty() && cnName != symbol) cnName else symbol
         sh.fname.text = showName
-        /* ⚠ 2026-10-19 r8 · **A-5**：自选列表行（外层的可点行根）以前**没有** contentDescription ⟹
-           「点行 = 打开该品种行情页」这个动作对读屏是无声的。
-           ⚠ **登记：这一条稿里没有判据** —— 稿 `四屏-自选页.html` 只给了候选行的 aria-label（`:213`/`:241`），
-             自选行**没给**。按 `设计语言 §7.6「有意义的图形/动作给文字替代」` 补全
-             「打开 {显示名} 行情页」，属**稿无判据的补全**（不是照稿）；显示名取与行标题同一个值
-             （中文名优先、没有中文名回落代码），保证读出来的名字与屏上看到的**同一个**。 */
         sh.root.contentDescription = "打开 " + showName + " 行情页"
-        // ⚠ 2026-10-07 同上：标题恒墨，不再按stale置灰（时效只看flag行）。
-        sh.fname.setTextColor(act.attrColor("colorInk"))
-        // ⚠ 2026-10-13 用户裁定「字太多就缩小字号」——名字过长**缩字号**，不截断、不缩名。
-        //   分档同「距支撑」列先例（确定性算术；autosize 在本真机闪退、已永久弃用）：
-        //   ≤5 字照常；6~7 字 ×0.85；≥8 字 ×0.75（太空探索技术公司 8 字完整显示）。
         sh.fname.textSize = TS(R.dimen.fs_title).let { base ->
             when ((sh.fname.text?.length ?: 0)) {
                 in 0..5 -> base
                 6, 7 -> base * 0.85f
-                else -> base * 0.60f   // 0.75 实测仍截（太空探索技术公司 8 字）；0.6×=9.6sp 装得下
+                else -> base * 0.60f
             }
         }
-        sh.fname.setTypeface(sh.fname.typeface, Typeface.BOLD)
-        // 第二行:徽标 + 代码。⚠ 2026-10-13 用户裁定「必须有，不允许省」——
-        //   原「标题已是代码就不重复显示」规则**废除**（BTC/ARM/IBM 这类标题即代码的行
-        //   也恒显徽标+代码；代价是代码在标题与徽标行各出现一次，用户明确接受）。
-        val cn = MktSuggest.favName(r.it.s)
-        sh.bd.text = favSubLine(r.it.t, cn)
+        sh.bd.text = favSubLine(tag)
+    }
+
+    /** 绑数据：行壳的全部数据赋值集中在这里。 */
+    private fun bindRowShell(sh: RowShell, r: FavRow, pending: Boolean, showConfirm: Boolean) {
+        sh.boundSym = r.it.s
+        // 行高:flag 判据与 flagTv 同源 ⟹ 「flag 画出来了」与「行高跟着变了」不可能脱节。
+        val flagged = flagOf(r.d, pending).isNotEmpty()
+        // 行内边距：左右 space_1(4dp)（页面列 space_2 承担那 8dp，行文字离屏边 12dp，与表头、屏底计数行同一条基线）；
+        // 垂直 space_4(16)，带 flag 的行降到 space_3(12)（让带时效行与普通行等高）。
+        val pv = if (flagged) dimenPx(R.dimen.space_3) else dimenPx(R.dimen.space_4)
+        val ph = dimenPx(R.dimen.space_1)
+        sh.root.setPadding(ph, pv, ph, pv)
+        // 标题/读屏标签/字号分档统一由 applyResolvedName 写（中文名优先，没有才回落代码）。
+        applyResolvedName(sh, r.it.s, r.it.t)
+        // 读屏标签「打开 {显示名} 行情页」由 applyResolvedName 写；标题恒墨，不再按 stale 置灰。
+        sh.fname.setTextColor(act.attrColor("colorInk"))
+        // 名字过长缩字号（≤5 字原大 / 6-7 字 ×0.85 / ≥8 字 ×0.60），不截断、不缩名；
+        // 不用 autosize（本真机闪退，已永久弃用）。
+        // 第二行恒显徽标 + 代码：标题即代码的行也照样显（BTC/ARM/IBM），代码因此在标题与徽标行各出现一次。
+        // 徽章文本（市场类型）同样由 applyResolvedName 写。
+        MktSuggest.lookupNameAsync(r.it.s) {
+            if (sh.boundSym == r.it.s) applyResolvedName(sh, r.it.s, r.it.t)
+        }
         sh.codeTv.visibility = View.VISIBLE
         sh.codeTv.text = FavStore.displaySym(r.it.s)
-        // 距支撑:paintDist 写值(含 flag),再按长度分档降字号防 '%' 被列宽裁掉。
-        // ⚠ 2026-10-05 真机裁字教训:autosize 在这台真机上闪退,已永久弃用;
-        //   改用确定性写法,纯算术不可能崩。
-        // ⚠ 2026-10-06 教训2:第一版只按 7 字符算 86%,NFLX 的 `+1138.58%`(9 字符)
-        //   照样被裁 —— 分档必须覆盖最长情形。列宽约 219px(见 create 处注释)：
-        //   7 字≈224px→86%≈193px ✔；9 字≈288px→需≤219px即≤76%，取 72% 留余量；
-        //   ≥10 字（如 `-12345.67%`）取 60%，再长就不是正常数值了。
+        // 距支撑：paintDist 写值并画 flag，随后统一 fs_title + fitTextScale 压缩兜底；不用 autosize。
         paintDist(sh.dc, r.d, pending)
-        paintFlag(sh.dc, r.d, pending)
-        // ⚠⚠ 2026-10-28 t2 · **距支撑字号 fs_data(20sp) → fs_title(16sp)**，可用宽度按新列网格重算。
-        //   稿件：四屏-自选页.html:169-177 `.fav-dist { font-size: var(--fs-title); font-weight: var(--fw-title);
-        //   letter-spacing: var(--ls-title); font-variant-numeric: tabular-nums }`
-        //   + :188-193 `.fav-val { font-size: var(--fs-title) }` ⟹ 距支撑与右两列**同为 title 档**，
-        //     不再有「主角列比别的列大一档」的 20sp 特例（那是 v2 稿的 `.dist` 大数字口径）。
-        //   ⚠ 「装得下」仍走 t51 的「字距 + 实测宽度」兜底（B5）：
-        //     · 字距按长度收紧（fitTextScale 内的三档），吃掉的是数字间的空白；
-        //     · 可用宽度 = **四等分网格的一列宽**（colW，≈92.18dp @392.73dp 屏，见 fav 列网格注释）。
-        //       改前传的是定死列宽 dp(COL_DIST)=88dp；等分后列宽与屏宽联动，必须按 colW 重算，
-        //       否则在小屏/窄屏上兜底压缩会判“装得下”而实际被裁（真机实测：`+22.63%` 的 % 被吃掉）。
-        //       `+32.69%` 在 16sp 下实测 ≈174px < 253px（92dp）⟹ 7 字以内本来就装得下，
-        //       fitTextScale 只在极端值（`-12345.67%`，≥10 字）时兜底。
-        //     · 兜底 = 按 **paint.measureText 实测宽度** 做横向压缩（纯算术、确定性、不可能闪退；
-        //       **字号仍是 token 值**，只压字形宽度，绝不出现省略号）。
-        //   ⚠ 为什么不用 ellipsize=END：用户 2026-10-07 明确「不要再剪掉单位」——宁可压字形，不许剪。
-        //   ⚠ 为什么不用 autoSizeText：本机闪退，2026-10-05 已永久弃用（见上方注释）。
+        // 距支撑字号 fs_data(20sp) → fs_title(16sp)：与右两列同为 title 档，不再有「主角列大一档」的特例。
+        // 「装得下」走 fitTextScale（字距三档 + paint.measureText 量出的宽度做横向压缩）：可用宽度 = 四等分网格的一列宽（colW，与屏宽联动）。
+        // 压缩只压字形宽度，绝不出现省略号，也不用 ellipsize（用户要留单位）。
         sh.dc.textSize = TS(R.dimen.fs_title)
-        // ⚠ 2026-10-28 t2 · dc 的 gravity 改 END：稿 `.fav-cell--dist { align-items: flex-end }`
-        //   （四屏-自选页.html:151-153）⟹ 距支撑的数字与下面那行 flag 都**贴列右缘**，
-        //   与表头 `距支撑 ⇅` 按钮的右缘落在同一条竖线上。
-        //   ⚠ 改前写的是 Gravity.CENTER —— 那是无效的「居中」意图：dc 没有显式 LayoutParams，
-        //     而**纵向 LinearLayout 的 addView 默认给 MATCH_PARENT 宽**，于是这个 TextView 占满整列，
-        //     CENTER 就真的把数字居中到列心（真机实测：列 218..412，`+9.28%` 落在 255..377，
-        //     右缘比表头短 35px）。列等分后这个偏差在 4 列网格里一眼可见，故一并纠正为右对齐。
+
+        // 第三列「步长阈值」：口径与排序键同源 —— 只读已落盘值（当天优先，其次最近一次成功值），绝不触发出网；
+        // 无值显「—」（与表头键「无值沉底」同一批行）；格式 MktData.mkFmt(t * 100.0) + "%"。
+        run {
+            val sv = MktData.stepThresholdCached(r.it.s)
+            sh.sc.text = if (sv == null) "—" else MktData.mkFmt(sv * 100.0) + "%"
+            sh.sc.setTextColor(
+                if (sv == null) act.attrColor("colorFaint") else act.attrColor("colorInk")
+            )
+            sh.sc.textSize = TS(R.dimen.fs_title)
+            fitTextScale(sh.sc, colW)
+            sh.sc.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+
+        // dc 的 gravity 用 END：距支撑的数字与下面那行 flag 都贴列右缘，与表头「距支撑」按钮右缘同线。
+        // 不用 CENTER：纵向 LinearLayout 里 addView 默认给 MATCH_PARENT 宽，居中会把数字推到列心。
         sh.dc.gravity = Gravity.END or Gravity.CENTER_VERTICAL
         sh.dc.maxLines = 1
         fitTextScale(sh.dc, colW)
-        // ⚠ 8.6dp 是 v1 的档外值（刻度里没有）—— 收到 space_2 = 8dp（差 0.6dp，肉眼无差）。
+        // 8.6dp 是档外值（刻度里没有）⟹ 收到 space_2 = 8dp。
         sh.dc.setPadding(0, dimenPx(R.dimen.space_2), 0, dimenPx(R.dimen.space_2))
         sh.dc.background = null
-        // ⚠ 2026-10-07 用户裁定「我需要紫色」—— 距支撑语义色落到**最后一次写入**。
-        //   原先语义色只在 paintDist 里设一次，而 paintDist 位于本函数**开头**；
-        //   实测那一次不生效（埋点：want=#FF6749B6 → after=#B3FFFFFF，被主题默认压过）。
-        //   这里在对 sh.dc 的全部操作之后重新落色，保证它是最终写者。
-        //   口径照稿 v2.html:964：正=紫 colorPrimary / 负=灰白 colorFaint / 零=墨 colorInk。
+        // 距支撑语义色落在**最后一次写入**：paintDist 在函数开头设过一次会被主题默认色压过，
+        // 这里在对 sh.dc 的全部操作之后重新落色，保证它是最终写者。
+        // 口径：正=紫 colorPrimary / 负=灰白 colorFaint / 零=墨 colorInk。
         r.d?.takeIf { it.ok }?.let { dd ->
             sh.dc.setTextColor(
                 when {
@@ -1979,45 +1234,10 @@ class FavPanel(
                     else -> act.attrColor("colorInk")
                 })
         }
-        // 收益率:⚠ 2026-10-03 用户裁定恒定绿色,不再按正负分色(距支撑列仍按正负分色)。
-        // 无值/过期仍弱化 —— 「没有数据」与「有数据但恒绿」是两回事。
-        val roi = r.m.gain
-        sh.gc.text = roi?.let { fmtPct(it) } ?: "—"
-        // ⚠ 2026-10-07 同上：收益率恒绿（有值即绿），不再按stale置灰；无值才灰。
-        sh.gc.setTextColor(
-            when {
-                roi == null -> act.attrColor("colorFaint")
-                else -> act.attrColor("colorTeal")
-            })
-        // ⚠⚠ 2026-10-13 **悬浮说明与整行点击二选一，点击赢**（用户裁定「点一行任何地方都该跳」）。
-        //   收益率格子的 tooltip 是吞点击的触发源：三版剥离（空剥/剥品种列/剥整块 content）实测
-        //   全部无效（子代理两轮回归：有数据两列均 ✗、对照点名 ✓、坐标复核两次）——tooltip 的
-        //   接管不在 clickable/longClickable 这两个可剥的旗子上。空态（无 tooltip）能点是铁证。
-        //   ⟹ 不再设 tooltip（信息在计算页同源可见）；同时显式清 rc 的（paintRatioCell 若设过）。
-        //   保留下方 stripClickable 作皮带（不再承担本修复的成败）。
-        sh.gc.tooltipText = null
-        // ⚠ 2026-10-28 t2 · 与距支撑同批：三列**同为 fs_title(16sp)**（稿 `.fav-val` / `.fav-dist` 都是
-        //   `--fs-title`），兜底压缩的可用宽度也统一按四等分列宽 colW（改前是 dp(COL_GAIN)=76dp /
-        //   dp(COL_RATIO)=56dp 两个定死值）。7 字以内本来就装得下（正常值下 textScaleX 恒 = 1）。
-        sh.gc.textSize = TS(R.dimen.fs_title)
-        fitTextScale(sh.gc, colW)
-        sh.rc.textSize = TS(R.dimen.fs_title)
-        // 收益比。
-        paintRatioCell(sh.rc, r.d, r.m)
-        // ⚠ 顺序要紧：`rc` 的文本在 paintRatioCell 里才写进去 ⟹ 字距/兜底压缩必须**放在它之后**
-        //   （真机实测：放在前面时 `41.43%` 被 ellipsize 成 `41.43…`，'%' 被吃掉）。
-        fitTextScale(sh.rc, colW)
-        sh.rc.tooltipText = null // 2026-10-13 同上：清 tooltip，别让它吞整行点击
-        // ⚠ 2026-10-13 用户实报「点字进不去，只有点空白处才能进行情页」。
-        //   根因：收益比/收益率格子设了 tooltipText（见上），Android 会自动把该 View 置为
-        //   **longClickable** ⟹ 它接管整次触摸去判长按 ⟹ 行根的点击监听收不到。建行时那次
-        //   stripClickable 是**一次性**的、且发生在设 tooltip **之前**，管不住后来打开的接管。
-        //   修法：**绑定时**再剥一次内容区所有后代（确认条两个按钮在 strip 里、不在 content 下，不受影响）。
-        //   定位：⚠⚠ 2026-10-13 二次翻车复盘——`sh.fname.parent` 只是「品种」列的容器，
-        //   距支撑/收益率/收益比在 content 里的**其它列容器**，不是它的子孙 ⟹ 从没被剥到：
-        //   空态无 tooltip 不长可点（能点），有数据 gainTip 设 tooltip → 长可点复活 → 吞 tap
-        //   （子代理实测两列均 ✗、对照点名 ✓）。改为 root 的第一个子孩子 == content 整块剥。
-        (sh.root.getChildAt(0) as? android.view.View)?.let { stripClickable(it) }
+        // 收益率格与收益比格整体退役：行内只剩「品种 + 距支撑 + 步长阈值」三格。
+        // 任何格都不许设 tooltip：它会把该 View 置为 longClickable 而接管整次触摸，行根收不到点击；
+        // 绑定时要从 root 的第一个子孩子（content）整块再剥一次。
+        stripClickable(sh.root.getChildAt(0))
         // C 版行内确认条:展开时显示「删除 {代码} {中文名}? [取消] [删除]」。
         sh.strip.visibility = if (showConfirm) View.VISIBLE else View.GONE
         if (showConfirm) {
@@ -2033,158 +1253,200 @@ class FavPanel(
         }
     }
 
-
     fun repaint() {
         val a = FavStore.get(act)
-        // ⚠ 副标**故意不接线**（t8 2026-10-02 captain 裁定）：稿 v2.html:1600-1607 的墓碑说这条
-        //   副标已被用户删掉、「要不要补等用户拍板」，与本次「完全照稿子改」指向相反 ⟹ 只有用户能定。
-        //   paintFavSubtitle() 的实现已备好（见上），**等用户拍板后**：
-        //     ① page_fav.xml 的 fav_subtitle 把 visibility 由 gone 改回默认；
-        //     ② 在这一行补 `paintFavSubtitle(a.size)`。
-        //   现在不接线 ⟹ 屏上不出现这条副标，布局与改前逐像素相同（该 View 是 gone，不占高）。
+        // 副标故意不接线：稿说这条副标已被删、要不要补等用户拍板 ⟹ fav_subtitle 恒 gone、不占高。
+        // 若用户要补：① page_fav.xml 的 fav_subtitle 去掉 visibility="gone"；② 在这里重新实现并调用。
         if (a.isEmpty()) {
-            // t217:空列表时【照样走 t131PaintState】, 让专用空态视图 fav_empty 显示出来。
-            // 改前这里直接 return, 把 t131PaintState 一起跳过 —— 而 fav_empty 只在
-            // t131PaintState 的 show(favEmptyV, st=="empty") 里被打开, 于是它永远 GONE。
-            // 删掉原句的三个理由:
-            //   ① 它不是稿的文案(稿 L429-430);
-            //   ② page_fav.xml 的 fav_empty 已经是稿的原文, 两句并存会重复;
-            //   ③ 它提到「☆ 收藏」, 而稿里 ★☆收藏/toggleFav 零命中, App 也没这个按钮。
-            t131PaintState(loading = false)
-            // t8 照稿 A1③：空态下这一行**照常显示**（稿 v2.html:1642 是常驻渲染，不在 st!=='ok' 里），
-            // 读作「距支撑 实时 0 / 无源 0」—— 用户问「为什么都没更新」，0/0 就是答案。
+            // 空列表时照样走 t131PaintState，让 fav_empty 显示出来（提前 return 会让它永远 GONE）。
+            t131PaintState()
+            // 空态下计数行照常显示（稿 v2.html:1642 是常驻渲染），读作「距支撑 实时 0 / 无源 0」。
             paintCountLine(live = 0, noneN = 0, wait = 0, total = 0)
             return
         }
-        // ⚠ 2026-10-12 用户裁定 B 改：这里原有 `val (tf, n) = mkt.distWin()` —— **一个全局窗口**
-        //   在循环外取一次、遍历全部行。它就是两件事的病灶（详见 MktPanel 文件头 2026-10-12 墓碑）：
-        //     ① 改任一品种的窗口 → 全局 tf/n 变 → **全部**行的 FavDist key(含 n) 变 →
-        //        缓存/复用层全 miss → 全量重取；
-        //     ② 每行显示的窗口与该品种自己存的 gridcalc_win_v1[s] 不一致（设备实测 TSLA=M|31、
-        //        IBM=M|32 各自的记录，屏上却全按全局那一个算）。
-        //   ⟹ 改成**逐行**取（见下方 rows 循环内的 mkt.distWin(f.s)），一个行一个口径，互不影响。
-        //     本函数只做**展示**（FavDist.shown = 缓存/落盘读取），不发任何请求。
+        // 每个品种用自己存的窗口 gridcalc_win_v1[f.s]（唯一真源），无记录回落 ("M" to 20)；
+        // 用全局窗口会让改任一品种时全表 key 变化、缓存全 miss，且每行显示与存档不一致。本函数只做展示，不发请求。
 
-        // ⚠ 2026-10-05 **补中文名**。自选行的排版规则是「中文名 · 徽章 · 代码」。
-        // ⚠ 2026-11-03：名字来源改成**内置离线目录**（UsNames）—— 零网络、首帧就能读，
-        data class Row(val it: FavItem, val d: DistR?, val m: RowMeta, val ratio: Double?)
-        // 冷启动/断网首帧:display()兜底沿用持久化旧值,不先画无源;
-        // 记录侧取该品种最新一条(latestRecOf,追加语义下读取取最新)
+        // 中文名由 MktSuggest.favName 提供；自选行排版为「中文名 · 徽章 · 代码」。
+        // 收益比列已退役 ⟹ Row 不带 ratio。
+        data class Row(val it: FavItem, val d: DistR?, val m: RowMeta)
+        // 冷启动/断网首帧：display() 兜底沿用持久化旧值，不先画无源；记录侧元数据恒空（网格计算已下线）。
         val rows = a.map { f ->
-        // t128:存一份给汇总条(与列表同源)
-        // ⚠ 2026-10-09 改走 FavDist.shown()：原先与 onShow 判「缺不缺值」的 FavDist.hasValue()
-        //   **同一份判据**（cached 的 ok/soft → 落盘 lastOk 旧值），结构上保证
-        //   「屏上显示什么」与「判它缺不缺值」不会再分叉（缺陷 A 的根因就是这两处分叉）。
-        //   ⚠ 2026-10-10：onShow 那条判据（连同 hasValue 的唯一调用点）已随"切页不刷"删掉，
-        //     这里继续走 shown() 的理由不变——它就是"屏上显示什么"的定义，与取数策略无关。
-            // ⚠ 2026-10-12 裁定 B 改：**这一行用它自己的窗口** —— gridcalc_win_v1[s]（唯一真源），
-            //   无记录回落 ("M" to 20)。原来这里是循环外一个全局 mkt.distWin()，全部行共用。
+            // 存一份给汇总条（与列表同源）：两者都经 FavDist.shown() 读取，本函数不发请求。
+                // 逐行取窗口：gridcalc_win_v1[s]（唯一真源），无记录回落 ("M" to 20)。
             val (tf, n) = mkt.distWin(f.s)
             val d = FavDist.shown(f.s, tf, n)
-            val rec = act.latestRecOf(f.s)
-            val roe0 = rec?.optDouble("roe", Double.NaN) ?: Double.NaN
-            val net0 = rec?.optDouble("net", Double.NaN) ?: Double.NaN
-            val m = RowMeta(
-                if (roe0.isFinite()) roe0 else null,
-                if (net0.isFinite()) net0 else null,
-                rec?.optString("t") ?: "")
-            Row(f, d, m, ratioOf(d))
+            // 网格计算下线后不再有网格记录 ⟹ 收益比恒空（RowMeta.gain 恒 null）。
+            val m = RowMeta(null)
+
+            Row(f, d, m)
         }
-        // 稿§2 排序:三键互斥取当前列;无值行恒沉底(升序降序都沉底)
+        // 稿§2 排序：按当前列；无值行恒沉底（升序降序都沉底）。
         val sort = FavStore.getSort(act)
-        val col = sort.substringBefore(':')
         val dir = sort.substringAfter(':')
-        // dir=="off" 这条分支现在【恒不成立】。结论没变, 但**当初给的理由已经不是全部成因**:
-        // 真正让它恒不成立的是 getSort 的三个出口(p[1] 白名单 / 判定失败 return /
-        // 裸值 when 的 else)一起收敛到 dist:desc, 白名单里也没有 off 了 ——
-        // 不只是「旧值被迁走」那一件事。
-        // 留着它是**语义兜底**(坏值不至于让整段排序被跳过), 不是「保险」;
-        // 真要删得连排序一起动, 那是另一件事, 本轮不做。
-        val sorted = if (dir == "off") rows else {
-            val has = { r: Row ->
-                when (col) {
-                    "gain" -> r.m.gain != null
-                    "ratio" -> r.ratio != null
-                    else -> r.d != null && r.d.ok
+        // getSort 只可能返回 dist|step + asc|desc，不存在 "off" —— 不要再加回「排序关闭」分支。
+        val sorted = run {
+            when (sort.substringBefore(':')) {
+                "step" -> {
+                    // 步长阈值只读本地已落盘值；没有值的行沉底，且排序绝不触发出网。
+                    val cached = { r: Row -> MktData.stepThresholdCached(r.it.s) }
+                    val key = { r: Row -> cached(r) ?: 0.0 }
+                    val have = rows.filter { cached(it) != null }
+                    val none = rows.filter { cached(it) == null }
+                    val sw = if (dir == "asc") have.sortedBy { key(it) }
+                    else have.sortedByDescending { key(it) }
+                    sw + none
+                }
+                else -> {
+                    val has = { r: Row -> r.d != null && r.d.ok }
+                    val key = { r: Row -> Math.abs(r.d?.pct ?: 0.0) }
+                    val with = rows.filter { has(it) }
+                    val without = rows.filter { !has(it) }
+                    val sw = if (dir == "asc") with.sortedBy { key(it) }
+                    else with.sortedByDescending { key(it) }
+                    sw + without
                 }
             }
-            val key = { r: Row ->
-                when (col) {
-                    "gain" -> r.m.gain ?: 0.0
-                    "ratio" -> r.ratio ?: 0.0
-                    else -> Math.abs(r.d?.pct ?: 0.0)
-                }
-            }
-            val with = rows.filter { has(it) }
-            val without = rows.filter { !has(it) }
-            val sw = if (dir == "asc") with.sortedBy { key(it) }
-            else with.sortedByDescending { key(it) }
-            sw + without
         }
-        // t8 照稿 A1③：屏底计数行。三个数互斥（判据见 paintCountLine 的注释）。
+        // 屏底计数行。三个数互斥（判据见 paintCountLine）。
         val liveCnt = rows.count { it.d != null && it.d.ok && !isStale(it.d) }
         val pendCnt = rows.count { pendingSyms.contains(it.it.s) }
         val noneCnt = rows.count {
             !pendingSyms.contains(it.it.s) && (it.d == null || !it.d.ok)
         }
         paintCountLine(live = liveCnt, noneN = noneCnt, wait = pendCnt, total = rows.size)
-        // RecyclerView 化:整单换数据,不再逐行 addView(也不再有 capsules 反查表)。
-        // 稿 L384 行自带 borderBottom 的规则不变 —— 它在行壳里,见 createRowShell。
-        submitRows(sorted.map { FavRow(it.it, it.d, it.m, it.ratio) })
+        // 整单换数据：submitRows 逐行重绑/新增，不整块 removeAllViews。行的底边在行壳里（见 createRowShell）。
+        submitRows(sorted.map { FavRow(it.it, it.d, it.m) })
+        // 第三列「步长阈值」：本行没有已落盘值就排队补取（串行、错峰、到货就地刷该行）；
+        // 必须放在 submitRows 之后：补取按这一轮绑好的 rowData 挑品种。
+        scheduleStepFill()
     }
 
-    // Recompute each favorite with its own saved window; failed forced pulls must not refresh stale timestamps.
-    // onShow only paints stored values. MainActivity owns the foreground network cadence.
-    // `only` scopes explicit updates; `net=true` bypasses cache for a real refresh.
-    fun refreshFavDist(bg: Boolean = false, only: Set<String>? = null, net: Boolean = false) {
+    // 逐个品种按各自存的窗口重算；强制拉取失败时不得刷新旧时间戳。
+    // onShow 只画已存的值；前台取数节奏归 MainActivity。
+    // `only` 限定本次更新的范围；net=true 绕过缓存做真刷新。
+    fun refreshFavDist(
+        bg: Boolean = false,
+        only: Set<String>? = null,
+        net: Boolean = false,
+        extraTargets: List<MktTarget> = emptyList()
+    ) {
         val all = FavStore.get(act).map { it.s }.distinct()
         val syms = if (only == null) all else all.filter { it in only }
-        if (syms.isEmpty()) return
-        val seq = ++distSeq
-        val total = syms.size
-        val done = AtomicInteger(0)
-        val staggerMs = if (syms.size > 20) 600L else 300L
-        for ((staggerIdx, s) in syms.withIndex()) {
-            // Keep each fetch independent; delay worker creation to preserve rate-limit spacing without sleeping threads.
+        // 统一拉取然后分发：这一轮的目标 = 自选表每一行 ∪ 行情页当前品种（extraTargets），一次出网轮拉齐。
+        // 谁都不许自己再开一口（行情页不得在缓存命中时单独再发 /info）。
+        val jobs = ArrayList<MktTarget>(syms.size + extraTargets.size)
+        for (s in syms) {
             val (tf, n) = mkt.distWin(s)
-            pendingSyms.add(s)
-            val startFetch = Runnable {
-                Thread {
-                    var r: DistR? = null
+            jobs.add(MktTarget(s, tf, n, asRow = true))
+        }
+        for (t in extraTargets) {
+            // 同一品种同一周期只拉一次（自选行已经拉过的，行情页复用同一份缓存）。
+            if (jobs.none { it.sym == t.sym && it.tf == t.tf }) jobs.add(t)
+        }
+        if (jobs.isEmpty()) return
+        val seq = ++distSeq
+        // 登记本轮在飞清单（行情页靠它避免开第二口）：每轮重建，旧轮即便还在飞也不算「这一轮在拉」。
+        roundPending.clear()
+        roundStarted.clear()
+        //   键里带轮次 ⟹ 旧轮收尾时销的账只可能是它自己那笔。
+        for (job in jobs) roundPending.add(roundKey(seq, job.sym, job.tf))
+        val total = jobs.size
+        val done = AtomicInteger(0)
+        val staggerMs = if (jobs.size > 20) 600L else 300L
+        for ((staggerIdx, job) in jobs.withIndex()) {
+            // Keep each fetch independent; delay worker creation to preserve rate-limit spacing without sleeping threads.
+            val s = job.sym
+            val tf = job.tf
+            val n = job.n
+            if (job.asRow) pendingSyms.add(s)
+            val startFetch = object : Runnable {
+                override fun run() {
+                    delayedDistStarts.remove(this)
+                    // 「不可见」只挡画、不挡算：旧判据 seq != distSeq || hidden 会在自选页不可见时丢掉整轮，
+                    // 于是行情页点「确认」或取数落地后，自选行只能回落「—/—无源」。
+                    // 判据改为只有 destroyed 才整轮作废；net=false 走本地派生进缓存，net=true 是真实出网同样该跑。
+                    if (seq != distSeq || destroyed) {
+                        pendingSyms.remove(s)
+                        // 这一笔被作废 ⟹ 还没开飞 ⟹ 摘账（等它的行情页自己顶上，别让它一直等一个不会来的轮）。
+                        // 键带轮次 ⟹ 销的就是它自己那笔。
+                        roundPending.remove(roundKey(seq, s, tf))
+                        return
+                    }
+                    // 「取数中」只在真出网时出现：net=true 的这一笔马上要 acquire(refresh=true) 打源，此刻通知行情页；
+                    // 缓存命中 / net=false 的本地派生不通知。这里已在 UI 线程的 startFetch 里、且在作废检查之后。
+                    val fetchStarted = net && MktData.symType(s) != "unsupported"
+                    val netFail = java.util.concurrent.atomic.AtomicBoolean(false)
+                    if (fetchStarted) mkt.onUnifiedFetchStart(s, tf)
+                    distExecutor.execute {
+                    // 这一笔开飞了 ⟹ 记进 roundStarted。行情页靠它分「已经在取数（继续等）」与「还没轮到（等或自己顶上）」。
+                    // 键带轮次 ⟹ 新一轮重新登记同一品种时不会被旧轮误销。
+                    roundStarted.add(roundKey(seq, s, tf))
+                    var r: DistR?
                     val k = FavDist.key(s, tf, n)
                     val shown = FavDist.cached(s, tf, n) ?: FavDist.lastOk(s, tf, n)
                     if (!net && bg && FavDist.doneOk(k) && shown != null) {
                         r = shown
                     } else {
                         try {
-                            // Unsupported markets must not issue a data request.
                             if (MktData.symType(s) == "unsupported") {
                                 r = DistR(false, why = "—不支持")
-                            } else {
-                                // Only the centralized forced-refresh path bypasses the shared cache.
-                                val bars = MktData.acquire(s, tf, refresh = net)
-                                if (net && bars.isEmpty()) {
-                                    // Do not re-compute from a saved batch and make stale data look fresh.
+                            } else if (net) {
+                                // 只由集中式强制刷新路径拉取行情数据。
+                                // 定时刷新也要拿盘中价（wantLive），否则美股 /historical 只回已完成交易日，自选表拿不到当天价。
+                                // 这一轮是 app 唯一的出网轮次：行情页只读统一缓存，同一品种一轮只打一次 K 线 + 一次 /info。
+                                // 成本：每品种每轮 ~1.2 KB /info，只影响报价不影响 K 线（该腿独立 try/catch）。
+                                val bars = MktData.acquire(
+                                    s, tf, refresh = true, wantLive = true, requestId = "fav:$seq"
+                                )
+                                if (bars.isEmpty()) netFail.set(true)
+                                if (!job.asRow) {
+                                    r = null
+                                } else if (bars.isEmpty()) {
+                                    // 不保存批次，避免把旧数据当成新值。
                                     r = DistR(false, why = "—无源")
                                 } else {
-                                    r = if (net) FavDist.recomputeFresh(s, tf, n) else FavDist.lightPx(s, tf, n)
+                                    r = FavDist.recomputeFresh(s, tf, n)
                                 }
+                            } else {
+                                // 只画已存的值：自选页是只读派生层。
+                                r = FavDist.lightPx(s, tf, n)
                             }
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            if (fetchStarted) netFail.set(true)
+                            android.util.Log.w("FavDist", "refresh failed sym=$s tf=$tf net=$net", e)
+                            r = DistR(false, why = "—无源")
                         }
                     }
                     act.runOnUiThread {
-                        // Clear the marker even when this result belongs to an older refresh generation.
+                        // 旧刷新轮的结果也要清标记。
                         pendingSyms.remove(s)
-                        if (seq != distSeq || hidden) return@runOnUiThread
+                        // 销账：该品种|周期不再拉 ⟹ 行情页可自行兜底；键带轮次，只销自己那笔。
+                        // 不销 ⟹ 「已开飞」记录永远留下 ⟹ 行情页以为轮子还在拉，白等 18s、屏空。
+                        roundPending.remove(roundKey(seq, s, tf))
+                        roundStarted.remove(roundKey(seq, s, tf))
+                        // 分发交付放在早退之前：行情页读统一缓存，本轮落地的取数不挡掉，否则行情页永远等不到数据。
+                        // 轮次作废只挡自选页画行，不挡写缓存。
+                        if (s == mkt.curSym()) mkt.onUnifiedDataReady()
+                        // 真出网没拿到数据：把「取数中」改标「未取到」，只认屏上这个品种+周期。
+                        if (fetchStarted && netFail.get()) mkt.onUnifiedFetchFailed(s, tf)
+                        if (seq != distSeq) return@runOnUiThread
+                        if (hidden) return@runOnUiThread
+                        if (!job.asRow) {
+                            // 只拉不画的目标：不画行，只计数收尾。
+                            if (done.incrementAndGet() == total) finishRefresh()
+                            return@runOnUiThread
+                        }
                         val disp = FavDist.display(s, tf, n, r)
                         updateDist(s, disp)
                         t112CallSrcRow()
                         if (done.incrementAndGet() == total) finishRefresh()
                     }
-                }.start()
+                }
             }
+        }
             val delayMs = staggerIdx * staggerMs
+            delayedDistStarts.add(startFetch)
             if (delayMs == 0L) startFetch.run() else handler.postDelayed(startFetch, delayMs)
         }
     }
@@ -2193,22 +1455,14 @@ class FavPanel(
         repaint()
     }
 
-    /** Show persisted watchlist values; network refresh is centralized in MainActivity. */
+    // 画已存的自选值；网络刷新由 MainActivity 统一调度。
     fun onShow() {
         hidden = false
         repaint()
     }
 
-    /**
-     * 行情页刚把某品种的新 K 线落到 `MktData.LastChart`（[MktPanel.onChartReady]）。
-     * 自选页要做两件事：① 丢掉该品种的旧距离缓存；② 正显示自选页时按**这一批**重算那一行。
-     *
-     * ⚠ `net=false`：走 lightPx → compute 的复用层，直接吃 LastChart，**不发网络请求**。
-     * ⚠ **不在自选页时也要重算**（只是不更新 UI）：cache 预热后，下次 onShow 的 repaint
-     *   直接命中新值；否则 invalidate 之后 repaint 只会回落 lastOk 的旧值，等于白失效。
-     * 2026-11-02 用户报「行情页拉到新数据，自选页还是旧值，要一个品种一个品种点」——
-     * 这一条就是让行情页的每一次成功取数**自动**落到对应的自选行上。
-     */
+    /** 行情页落了新 K 线：① 丢掉该品种旧距离缓存；② 自选页正显示时按这一批重算那一行。
+     *  net=false 走 lightPx 复用层，不发网络；不在自选页时也要重算（预热缓存，下次 onShow 命中新值）。 */
     fun onMarketChartReady(sym: String) {
         val u = MktData.canonicalSym(sym)
         if (u.isEmpty()) return
@@ -2216,19 +1470,9 @@ class FavPanel(
         refreshFavDist(only = setOf(u))
     }
 
-    /**
-     * 行情页「跳过第一支撑」开关拨动 → **只**按该品种的新模式重算它这一行的距支撑/距离比
-     * （2026-11-06 用户裁定按品种独立）。
-     *
-     * ⚠ **零网络**：只走 [FavDist.recomputeFresh]（它只读 `MktData.readOnly` 已经落地的
-     *   那一批，绝不调 `MktData.acquire(refresh = true)`）。这也是 spec §9.3 的唯一允许路径。
-     * ⚠ 两种模式各自一套缓存键（开态追加 `|skip1`，见 [FavDist.key]）：本轮只刷新当前模式；
-     *   切回另一种模式时旧键仍在，直接命中、不必再算。
-     * ⚠ **只算一个品种**：不再遍历全表，不更新其它行的值/缓存时间戳；其它行只在
-     *   [repaint] 时重绘，数据不变。
-     * ⚠ **不碰全局 [distSeq]**：该计数器属于整表刷新轮，拨 A 不应让 B 的在途刷新作废；
-     *   用独立的 [skipSeq] 只淘汰同一品种的旧拨动结果（连拨只认最后一次）。
-     */
+    /** 行情页「跳过第一支撑」开关拨动：只按该品种新模式重算它这一行的距支撑。
+     *  零网络：只读 FavDist.readOnly，绝不调 acquire(refresh=true)；只算一个品种，不碰其它行或 distSeq。
+     *  模式各自缓存键，切回旧模式直接命中；用 skipSeq 只淘汰同一品种旧拨动结果（连拨认最后一次）。 */
     fun onSupSkipChanged(sym: String) {
         val s = MktData.canonicalSym(sym)
         if (s.isEmpty()) return
@@ -2238,7 +1482,7 @@ class FavPanel(
         val skip = SupSkip.current(s)
         val (tf, n) = mkt.distWin(s)
         android.util.Log.i("SupSkip", "recalc $s skip=$skip")
-        Thread {
+        distExecutor.execute {
             val r = try {
                 FavDist.recomputeFresh(s, tf, n, skip)
             } catch (_: Exception) {
@@ -2249,40 +1493,64 @@ class FavPanel(
                 updateDist(s, FavDist.display(s, tf, n, r, skip))
                 repaint()
             }
-        }.start()
+        }
     }
 
-    // 离开自选页(稿else clearTimeout(FAVRetry)):停表清计时器,在途旧结果作废
-    fun onHide() {        hidden = true
-        distSeq++
-        // t35:离开自选页时清空「待取数」集合。
-        // 理由与 distSeq++ 同源 —— 在途线程的 runOnUiThread 回调会因 hidden 直接早退,
-        // 那些品种**再也不会走到 pendingSyms.remove** ⟹ 不清就会留下一批永远
-        // 显示「待取数」的行,下次进来也不消失。
+    // 离开自选页：停表清计时器，作废在途旧结果。
+    fun onDestroy() {
+        hidden = true
+        destroyed = true
+        MktSuggest.cancelPendingNameLookups()
+        synchronized(delayedDistStarts) {
+            delayedDistStarts.forEach { handler.removeCallbacks(it) }
+            delayedDistStarts.clear()
+        }
+        distExecutor.queue.clear()
+        distExecutor.shutdownNow()
+        stepFill.shutdownNow()
+        stepRetryAt.clear()
         pendingSyms.clear()
-        /* 补清搜索框（captain 2026-10-01 授权）。理由不只是「看着莫名其妙」：
-           残留的查询词会让**联想浮层的开关状态对不上人** —— 框里明明有字，
-           浮层却是收起的，人会以为搜索坏了。（net-verify 验证 F-2a 时就被这一点绕过一次。）
-           原来只有两处会清：:1346「删除确认」后、:1450 按 ESC 后；**离开本页从不清**，
-           且 EditText 的 saved instance state 会在重建时把文字恢复回来。 */
-        searchInp.setText("")
-        // t99 ②:5 秒重试环已删,这里原是清 retry 的收尾,现在不再需要(对齐稿 :1641 只清 FAVRetry)
+        roundPending.clear()
+        roundStarted.clear()
     }
 
-    // 列头(照稿.favhead .favhead):三列结构**完全一致**——列名 + 等宽箭头槽,
-    // 稿 L360-361 逐字: 未选中 ink3/400 + 箭头 ⇅;  选中 ink/600 + 箭头 --ac 且是 ▲ 或 ▼。
-    // 三列同一字号(原 ratio 11sp 是为迁就旧的 62dp 窄列)。
-    // 排序是**两态**（稿 L358 `set({k,asc:act?!sort.asc:false})`）, 实现在 cycleSort。
-    // ⚠ 这里曾写着「排序状态机仍是三态(App 私货), 本轮不动状态机」——
-    //   那段描述**与本文件的实现不符**（同文件 cycleSort 上方已写对两态）,
-    //   真机连点三列也确认是两态。第三态早已删除, 这段注释是残留（t389 清）。
+    fun onHide() {        hidden = true
+        MktSuggest.cancelPendingNameLookups()
+        val abortedGen = distSeq
+        distSeq++
+        // 整轮作废：没开飞的笔摘账让行情页自己顶上；已开飞的笔留着进统一缓存，行情页零网络继续等。
+        // 只摘被作废那一轮的账（键带轮次），新轮同名账不被误摘。
+        val genPrefix = abortedGen.toString() + "|"
+        synchronized(roundPending) {
+            val notStarted = roundPending.filter { it.startsWith(genPrefix) && !roundStarted.contains(it) }
+            roundPending.removeAll(notStarted)
+        }
+        // t35：离开自选页清空「待取数」集合。否则离开页的 in-flight 回调早退，不再走到 pendingSyms.remove，
+        // 留下一批永远显示「待取数」的行，下次进来也不消失。
+        synchronized(delayedDistStarts) {
+            delayedDistStarts.forEach { handler.removeCallbacks(it) }
+            delayedDistStarts.clear()
+        }
+        distExecutor.queue.clear()
+        distExecutor.purge()
+        pendingSyms.clear()
+        /* 补清搜索框（captain 授权）：原是清 retry 的收尾，现在不再需要（稿只清 FAVRetry）。 */
+        searchInp.setText("")
+    // t99 ②:5 秒重试环已删,这里原是清 retry 的收尾,现在不再需要(对齐稿 :1641 只清 FAVRetry)
+    }
+
+    // 列头三列结构一致：列名 + 等宽箭头槽；两态箭头统一三角（未选中 faint+▼，选中 ink+主色▲/▼）。
+    // 三列同一字号（原 ratio 11sp 是迁就旧的 62dp 窄列）。
+        // 三列同一字号(原 ratio 11sp 是为迁就旧的 62dp 窄列)。
+    // 排序是两态：同列互换升降，换列一律从降序起（实现在 cycleSort）。
     private fun paintSortHead(b: Button, label: String, col: String) {
         val cur = FavStore.getSort(act)
         val active = cur.startsWith("$col:")
         val dir = cur.substringAfter(':', "off")
         val faint = act.attrColor("colorFaint")
         val ac = act.attrColor("colorPrimary")
-        val glyph = if (active) (if (dir == "asc") "▲" else "▼") else "⇅"
+        // 两列共用同一个方向字形，仅颜色区分活动列。
+        val glyph = if (dir == "asc") "▲" else "▼"
         val labelColor = if (active) act.attrColor("colorInk") else faint
         val arrowColor = if (active) ac else faint
         val span = SpannableString("$label $glyph")
@@ -2293,39 +1561,23 @@ class FavPanel(
         b.text = span
         b.setTextColor(labelColor)
         b.textSize = TS(R.dimen.fs_note)
-        // ⚠ 2026-10-16 t51 · 方向 B §2.4-3.4：表头三键**一律 600**（改前只有当前排序列加粗）。
-        //   未选中列仍 faint、选中列仍 ink + 主色箭头（这两条 v1 已对，不动）；
-        //   加粗统一走 tfSemi —— 与「列头 = 12sp/600/faint」逐字对齐。
-        //   ⚠ 这里是**加粗不是换字色**：`b.text` 的文案与箭头字形一个字都没动。
+        // 表头三键一律 600（加粗不换字色，b.text 与箭头不变）；未选中 faint，选中 ink+主色箭头。
         b.setTypeface(tfSemi)
-        /* ⚠ 2026-10-19 r8 · **A-5**：三个列头按钮以前**没有** contentDescription ⟹ 读屏只会念
-           「距支撑 ⇅ / 收益率 ⇅ / 距离比 ▼」这一串含字形的文字。稿 `四屏-自选页.html:266-271` 逐字：
-             排序箭头是**有意义的图形**（字形标 aria-hidden），语义由**按钮文字替代**给出 ——
-             `aria-label="按距支撑排序" / "按收益率排序" / "按距离比排序，当前降序"`。
-           ⟹ 照稿：替代文字 = 「按{列名}排序」+ 选中态后缀「，当前升序/降序」；
-             `b.text` 里的箭头字形**保留**（它是稿意义上的图形，替代文字由按钮承担）。
-           注：旧注释曾写「contentDescription（无障碍对应物）一个字都没动」—— 那句在**当时**是
-             「没改」的意思，与本轮 A-5 的补写不冲突；本轮起它确实存在了。 */
+        /* 列头按钮的 contentDescription（稿四屏-自选页.html:266-271）：箭头是有意义的图形（字形 aria-hidden），
+           语义由按钮文字给出 —— 「按{列名}排序」+ 选中态「，当前升序/降序」。b.text 里的箭头字形保留。 */
         b.contentDescription = "按" + label + "排序" +
             (if (active) "，当前" + (if (dir == "asc") "升序" else "降序") else "")
     }
 
     private fun paintSortHeads() {
+        // 现役列头：距支撑 + 步长阈值，沿用两态升降。
         paintSortHead(sortDist, "距支撑", "dist")
-        paintSortHead(sortGain, "收益率", "gain")
-        // ⚠ 2026-10-15 用户裁定：列头随口径改名「收益比 → 距离比」（= 第一支撑 ÷ 第二支撑）。
-        //   排序键仍叫 "ratio"（FavStore 持久化的旧值要能继续读），只改屏上文案。
-        paintSortHead(sortRatio, "距离比", "ratio")
+        paintSortHead(sortStep, "步长阈值", "step")
     }
 
-    // 稿 L358 两态: 同列 → 升降互换; 换列 → 一律从降序起。
-    // ⚠ 原注释描述的是**一个三态状态机**（升序/降序/关），但本函数实现与稿都是两态,
-    //   稿里也没有 ratio 特判。那段描述是早期版本的残留（t389 清）。
+    // 稿§2 两态排序：同列升降互换，换列一律从降序起。无三态，无 ratio 特判（残留已删）。
     private fun cycleSort(col: String) {
         val cur = FavStore.getSort(act)
-        // 稿 L358: set({k, asc: act ? !sort.asc : false})
-        //   同列 → 升降互换;  换列 → 一律从降序起。
-        //   ⟹ 两态, 没有"关"; 也没有 ratio 特判(稿里根本没有)。
         val nx = if (cur.startsWith("$col:")) {
             if (cur.substringAfter(':') == "asc") "$col:desc" else "$col:asc"
         } else {
@@ -2334,119 +1586,19 @@ class FavPanel(
         FavStore.setSort(act, nx)
         paintSortHeads()
         repaint()
-        // ⚠ 2026-10-15 用户裁定：点列头排序**不拉取新行情数据**，只用已有数据重排。
-        //   原来这里调 refreshFavDist() 会触发网络请求，用户不需要——排序只是重排已有行。
+        // 点列头排序不拉取新数据：只重排已有行，不调 refreshFavDist（避免触发网络）。
     }
 
-    // 压缩格式(稿§2):|v|>=1e6→M(2位) >=1e5→K(1位) >=1e3→千分位整数 <1000→两位小数
 
-    // 墓碑 · 2026-10-15：这里原有 fmtRatio（稿 v2.html:967 的 `v.toFixed(2)+' ×'`），
-    // 供收益比列显示「3.54×」。该列口径当天改为 **距离比 = 第二支撑 ÷ 第一支撑、显示百分数**
-    // （见 ratioOf / paintRatioCell），「×」写法随之退役 —— fmtRatio 无调用方，整段删除。    // fmtCompact **本身不动**: 净收益那一行(规格§2「净收益 +86.13 USD」)还要用它。
-
-    // 稿§2 收益率列悬浮:收益率+净收益(USD)+保存时间
-    // D7:净收益按规格§2逐字示例「净收益 +86.13 USD」用两位小数千分位(与 MainActivity.fmt 同款),
-    // **不复用 fmtCompact**(会把 86.13 四舍五入成 86.1 / 86.13K,与规格示例不符)
-    private fun gainTip(m: RowMeta): String? {
-        val parts = mutableListOf<String>()
-        m.gain?.let { parts.add("收益率 " + fmtPct(it)) }
-        m.net?.let {
-            parts.add("净收益 " + (if (it >= 0) "+" else "-") +
-                String.format(Locale.US, "%,.2f", Math.abs(it)) + " USD")
-        }
-        if (m.gts.isNotEmpty()) parts.add(m.gts)
-        return if (parts.isEmpty()) null else parts.joinToString(" · ")
-    }
-
-    // 稿§3 收益比 = 收益率(%) ÷ |距支撑|(%) —— **两个操作数必须同为百分数**。
-    // 缺任一项(无记录/距支撑无源/距支撑=0)→null。
-    //
-    // ⚠️ **2026-10-01 移除「老记录只有金额时降级用 net」的分支**（t35 队长裁定）。
-    //   改前是 `m.gain ?: m.net ?: return null`，而：
-    //     gain = 收益率(%)，net = 净收益金额(USD)
-    //   拿 USD 去除以 |dist|(%) 得 **USD/%**，与用 gain 时的 **%/%** ——
-    //   **两个量纲混在同一个「×」里**，屏上完全看不出来，但它是**假数字**。
-    //   立场与 MktData.kt:920 一致：**宁可空，不可换**。
-    //   gain 缺失 ⟹ 整体返回 null，行上显示「—」；老记录仍可在悬浮提示里看它的净收益金额
-    //   （见 gainTip，它没有混进这个「×」）。
-    // ⚠ 2026-10-15 用户裁定（同日第三轮）：距离比 = **100% − 第二支撑 ÷ 第一支撑**
-    //   （= (sup1 − sup2) / sup1，两线间距占第一支撑的百分比）。
-    //   原来是 收益率(%) ÷ |距支撑|(%)；当天第二轮曾改为 sup2 / sup1，现再按用户口径 100% 减。
-    //   （sup1 = 现价下方最高的一条支撑，sup2 = 次高的一条，见 FavDist；两者都 > 0 才有值。）
-    private fun ratioOf(d: DistR?): Double? {
-        if (d == null || !d.ok) return null
-        if (d.sup1 <= 0.0 || d.sup2 <= 0.0) return null
-        return (d.sup1 - d.sup2) / d.sup1
-    }
-
-    private fun paintRatioCell(rc: TextView, d: DistR?, m: RowMeta) {
-        // ⚠ 2026-10-15 收益比改口径：直接用 DistR 里的 sup1/sup2，不再需要 distPct/gain。
-        val r = ratioOf(d)
-        // ⚠ 稿这一档的判据是 **none||zero**（v2.html:1203 的 `blankD||ratio==null`）,
-        //   **没有 stale**; stale 行照常出 `0.63×` 这类值。
-        // 改前这里多了一条 `|| isStale(d)`, 于是每条 stale 行的收益比都被抹成「—」,
-        // 而同行的收益率、代码、距支撑都照常有值 —— 同行自相矛盾（t389）。
-        // ⚠ 2026-10-15 `d == null` 与 `r == null` 必须同判：下面提示文案要读 d.sup1/d.sup2，
-        //   而 Kotlin 只在这个 return 之后才把 d 智能转换成非空（ratioOf 内部判空不算数）。
-        if (r == null || d == null) {
-            // 上面那一支已对齐稿: 空值 = 文字「—」+ 颜色 --ink3 = colorFaint。
-            rc.text = "—"
-            rc.setTextColor(act.attrColor("colorFaint"))
-            rc.tooltipText = null
-            return
-        }
-        // ⚠ 2026-10-15 距离比 = 100% − 第二支撑 ÷ 第一支撑，显示百分数（不带 + 号：这不是涨跌）。
-        rc.text = String.format(Locale.US, "%.2f%%", r * 100.0)
-        // ⚠ 配色（2026-10-03 **用户裁定改绿**，与收益率列同一裁定）
-        //   ⟹ **恒定绿色**。
-        //
-        // 【推翻的是下面这段旧依据】
-        //   稿 v2.html:965 `pnlColor = v=>v>0?'--up':v<0?'--dn':'--ink'`，落点 v2.html:1203
-        //   ⟹ 正绿 / 负红 / 零墨。本轮曾据此补齐负值那一档（改前是恒 colorSub 中灰）。
-        //   **现在按用户裁定改回恒绿。**
-        //   ⚠ 旧注里「此处用红不违反『红只属于涨跌』」的论证（sign(ratio) ≡ sign(收益率)）
-        //     **已不适用** —— 那一列现在根本不再出现红色。
-        //
-        // ⚠ 无值/过期仍走 colorFaint：「没有数据」与「有数据但恒绿」是两回事。
-        // ⚠ 距支撑那一列**仍按正负分色**，未受影响（用户只点名了收益率与收益比）。
-        // ⚠ 2026-10-07 同上：收益比恒绿（有值即绿），不再按stale置灰。
-        rc.setTextColor(act.attrColor("colorTeal"))
-        // ⚠ 2026-10-15 距离比改口径（第三轮）：提示文案写全式子 100% − 第二支撑 ÷ 第一支撑。
-        rc.tooltipText = "距离比 " + String.format(Locale.US, "%.2f%%", r * 100.0) + " = " +
-            "100% − 第二支撑 ${String.format(Locale.US, "%.2f", d.sup2)}" +
-            " ÷ 第一支撑 ${String.format(Locale.US, "%.2f", d.sup1)}"
-    }
-
-    // ---------- 候选层动效（2026-10-14 用户真机要求补） ----------
-    /**
-     * 候选层出现/消失时，自选列表不能「闪」下去 —— 用高度动画把布局变化摊平。
-     *
-     * 复用 App 既有动效语汇：插值器 `R.interpolator.pg_ease_out` + 220ms 时长，
-     * 与 MainActivity.playPageAnim 的 else 分支同款（那里是 private by lazy 持一份，
-     * 这里直接 loadInterpolator 同一份资源，不为一次动画去改 MainActivity 的可见性）。
-     *
-     * 动画对象选 `sugScroll` 而不是 `fav_sug_box`：box 是 wrap_content 的父容器，
-     * 子高度变化它自然跟着长（2026-10-28 t2 候选层搬出搜索卡后这条**依然成立** ——
-     * box 现在是页面列里的兄弟层，仍然是 wrap_content，只当外壳；原来那 1dp 主色发丝
-     * fav_sug_accent 已随卡中卡下线，边界改由卡面的 1dp colorBorder 承担）。
-     * ⚠ 搬出搜索卡后 **父容器换成了页面列的 LinearLayout（仍是 LinearLayout）** ⟹
-     *   applySugHeight() 里 `layoutParams as LinearLayout.LayoutParams` 的读法、以及
-     *   AnimatorListener 里「动画跑到尾才置 GONE」的判据全部不变，动画本身**一行没改**。
-     *
-     * ⚠ 与对照表 D11 的分界：D11 说的是「＋ ⇄ 已加入」**行内状态切换不做动画**（仍遵守），
-     *   本次只给**容器高度**加过渡，不碰行态切换本身。
-     */
+    // ---------- 候选层动效 ----------
+    /** 候选层出现/消失时自选列表不能「闪」下去：用高度动画把布局变化摊平（复用插值器 + 220ms 时长）。
+     *  动画对象是 sugScroll（box 是 wrap_content 父容器跟着长）；只给容器高度加过渡，「＋ ⇄ 已加入」不做动画（对照表 D11）。 */
     private val sugEaseOut by lazy {
         android.view.animation.AnimationUtils.loadInterpolator(act, R.interpolator.pg_ease_out)
     }
     private var sugAnim: android.animation.ValueAnimator? = null
 
-    /**
-     * 动效时长：跟随系统的「动画程序时长缩放」设置（`Settings.Global.ANIMATOR_DURATION_SCALE`）。
-     * 基准 220ms 与 MainActivity.playPageAnim 的 else 分支同款；用户把动画调慢/关掉时照办 ——
-     * scale=0（「移除动画」）→ 0L 直接落位不播，scale=0.5 → 110ms，scale=10 → 2200ms。
-     * 验证脚本正是靠临时把 scale 调到 10 来**确定性地**抓到展开中间帧（否则只能赌 dump 时序）。
-     */
+    /** 动效时长跟随系统「动画程序时长缩放」：基准 220ms；scale=0 → 0L 直接落位，scale=0.5 → 110ms，scale=10 → 2200ms。 */
     private val sugDur: Long
         get() = try {
             val scale = android.provider.Settings.Global.getFloat(
@@ -2455,15 +1607,14 @@ class FavPanel(
             if (scale <= 0f) 0L else (220f * scale).toLong()
         } catch (_: Exception) { 220L }
 
-    /** 取消在飞的那段动画并把句柄清空 —— 必须**先清句柄再 cancel**，
-     *  否则旧动画的 onAnimationEnd 会看到 `sugAnim === 自己` 仍成立，把刚要展开的层又抽走。 */
+    /** 取消在飞的动画并先清句柄再 cancel：否则旧动画的 onAnimationEnd 会把刚要展开的层抽走。 */
     private fun cancelSugAnim() {
         val old = sugAnim
         sugAnim = null
         old?.cancel()
     }
 
-    /** 落一帧高度（动画的每一帧与「零时长」路径都走这里）。 */
+    /** 落一帧高度：动画每一帧与「零时长」路径都走这里。 */
     private fun applySugHeight(px: Int) {
         val lp = sugScroll.layoutParams as? LinearLayout.LayoutParams
             ?: LinearLayout.LayoutParams(sugScroll.width, px)
@@ -2475,10 +1626,7 @@ class FavPanel(
         }
     }
 
-    /**
-     * 把候选行容器高度从 [fromPx] 动到 [targetPx]；[fadeIn] 时内容一起淡入并带 8dp 上移位。
-     * 重复调用会取消上一段、从当前值续上 —— 打字连发的表现就是连续伸缩，不是反复重播。
-     */
+    /** 把候选行容器高度从 fromPx 动到 targetPx；fadeIn 时内容淡入并带 8dp 上移。重复调用取消上一段、从当前值续上。 */
     private fun animateSugHeight(fromPx: Int, targetPx: Int, fadeIn: Boolean) {
         cancelSugAnim()
         val d = sugDur
@@ -2503,10 +1651,9 @@ class FavPanel(
     }
 
     private fun hideResults() {
-        // 世代+1:关闭后旧异步回包一律丢弃(对标稿子FSGen++)
         fsGen++
         fsRunnable?.let { handler.removeCallbacks(it) }
-        // 收起也摊平：自选列表滑回去，不是弹回去。动画**跑到尾**才置 GONE。
+        // 收起也是摊平：动画跑到尾才置 GONE。
         if (sugBox.visibility != View.VISIBLE) { sugBox.visibility = View.GONE; return }
         val d = sugDur
         if (d <= 0L) { sugBox.visibility = View.GONE; return }
@@ -2518,8 +1665,7 @@ class FavPanel(
         a.duration = d
         a.interpolator = sugEaseOut
         a.addUpdateListener { u -> applySugHeight(u.animatedValue as Int) }
-        // 只有这一段自己跑到尾才置 GONE：中途被新一轮展示取消时句柄已换成新的，
-        // 藉 `sugAnim === 动画自身` 这个同一性判据，避免把正要展开的层又抽掉。
+        // 只有该段自己跑到尾才置 GONE：被新一轮取消时句柄已换，用 sugAnim===自身判据避免抽掉正要展开的层。
         a.addListener(object : android.animation.AnimatorListenerAdapter() {
             override fun onAnimationEnd(animation: android.animation.Animator) {
                 if (sugAnim === animation && sugBox.visibility == View.VISIBLE) {
@@ -2530,20 +1676,9 @@ class FavPanel(
         a.start()
     }
 
-    /**
-     * 返回键处理候选层（MainActivity 的 OnBackPressedDispatcher 先问这里）。
-     *
-     * 候选层是**临时 UI**，返回键本该先关掉它，而不是越过它。现状（2026-10-14 用户真机实测复现）：
-     * 候选可见时 back#1 被**软键盘**吃掉（只是收键盘，候选层纹丝不动），back#2 直接走
-     * MainActivity 的 finish() **退出整个 App** —— 因为这里根本没有候选层的返回键处理。
-     *
-     * 本轮改版把「加自选后自动 hideResults()」删掉（那正是「加成功没反馈」的根因），
-     * 于是「怎么收起」这条路径整体缺位，本函数就是把这条路补上。
-     *
-     * 语义（与 Esc 的区别只在不主动清文本，保留用户可继续补充的候选语境）：
-     *   收起候选层 + 收起软键盘 + 输入框去焦点
-     * 返回 true = 本次 back 已消费，上层不要再 finish()；false = 候选层不在，交回上层处理。
-     */
+    /** 返回键处理候选层：临时 UI，本该先关它而不是退出整个 App。
+     *  收起候选层 + 收起软键盘 + 输入框去焦点；返回 true = 本次 back 已消费，上层不要 finish()。
+     *  不主动清文本（与 Esc 的区别），保留用户可继续补充的候选语境。 */
     fun onBackPressedSug(): Boolean {
         if (sugBox.visibility != View.VISIBLE) return false
         hideResults()
@@ -2553,35 +1688,15 @@ class FavPanel(
     }
 
     private fun showResults(items: List<SugItem>, q: String) {
-        // ⚠ 2026-10-14 候选列表改版（移植对照表 §5.2）：本函数改三处 —— ① 无匹配空态、② 行按状态建、③ 加自选回调。
-        //   `addedSinceOpen` 里那几行要在**重绘后仍然留在列表里**（这正是「点＋后原地转已加入」的前提），
-        //   所以重绘前先把滚动位置记下来（重建 View 会丢掉 scrollY）。
+        // 候选列表改版三处：① 无匹配空态、② 行按状态建、③ 加自选回调。重绘前先记下滚动位置（重建 View 会丢掉 scrollY）。
         val keepScroll = sugScroll.scrollY
         resultsBox.removeAllViews()
         val mine = FavStore.get(act).map { it.s }.toSet()
-        // ⚠⚠ 2026-10-14 t5 修复（t2 复验 F1）：**排序必须走 rankFav，不能自己 items.filter**。
-        //   上一版写成 `items.filter { it.s in addedSinceOpen || show.any { ... } }` —— 那是以
-        //   **数据源原序**建行，把 rankFav 的「精确 > 前缀 > 包含」排序整个丢了：搜 `pl` 时
-        //   PL00Y（前缀命中，rank 1）被排到 AAPL/PYPL（包含命中，rank 2）之后，违反对照表 §7
-        //   ground truth。t2 实测 S1.2 就是被这个打掉的。
-        //   正解：把「本次刚加入的 code」从已收藏集合里**扣掉**再交给 rankFav ——
-        //   rankFav 末尾的 `it.s !in mine` 于是不再剔掉刚加入的那一行，排序与
-        //   「刚加入的行不消失」（S2.1）**同时**成立，且不需要第二套并回逻辑。
-        //   ⚠ mine 本身不扣：行态判定仍要用**真实**的已收藏集合（`it.s in mine` → IN_LIST）。
-        val mineForRank = mine - addedSinceOpen
-        val show = MktSuggest.rankFav(items, q, mineForRank)
-        // ⚠⚠ 2026-10-19 r8 · **A-1 改准（原文写反了）**：改前这里写「已在自选的行仍进不了 show
-        //   （rankFav 的 `!in mine` 是既有口径）⟹ IN_LIST 态在真机路径上**不可达**」。
-        //   本轮已按稿删掉 rankFav 的那句过滤（`MktSuggest.kt` rankFav 处有完整登记）⟹
-        //   **IN_LIST 态在真机可达**：已收藏项重新进 show，行态判定命中 `it.s in mine`，
-        //   尾巴 = 「已在自选」中性内嵌 chip，与稿 `四屏-自选页.html:209-213` 同构。
-        //   ⟹ 连带修掉 **A-6** 的误报：搜一个**已收藏**的品种不再掉进「无匹配」空态
-        //     （空态只在**真的**无命中时出现，判据 = show.isEmpty()，一字未动）。
-        //   ⚠ 「点＋后原地转已加入」不受影响：它靠 `addedSinceOpen`（上面 `mineForRank` 扣的就是它）
-        //     区分 ADDED 与 IN_LIST，刚加的那行仍在 show 里、行态 = ADDED。
-        // ① 无匹配：两行诚实空态（不放「直接添加」死行）。
-         // Unsupported formats retain a distinct error from a valid code with no local name match.
-         // A/H symbols are recognized locally and use the Tencent source; they do not reach this branch.
+        // 排序必须走 rankFav：原版以数据源原序建行，把「精确 > 前缀 > 包含」排序丢了。正解：把本次刚加入的 code 从已收藏集合扣掉再交给 rankFav——排序与「刚加入的行不消失」同时成立，无需第二套并回逻辑。mine 本身不扣：行态判定仍用真实已收藏集合。
+        val show = MktSuggest.rankFav(items, q)
+        // 已修正 A-1：rankFav 的过滤已按稿删除，IN_LIST 态在真机可达；已收藏项重新进 show，行态命中 it.s in mine，尾巴是「已在自选」中性内嵌 chip。
+        // 「点＋后原地转已加入」不受影响（addedSinceOpen 区分 ADDED 与 IN_LIST）；无匹配空态只在 show.isEmpty() 时出现。
+        // 无匹配：两行诚实空态，不放「直接添加」死行。
         if (show.isEmpty()) {
             val unsupported = MktData.symType(q) == "unsupported"
             resultsBox.addView(LinearLayout(act).apply {
@@ -2594,7 +1709,6 @@ class FavPanel(
                     setTextColor(act.attrColor(if (unsupported) "colorRed" else "colorSub"))
                 })
                 addView(TextView(act).apply {
-                    // 举例码用**目录里真实存在**的普通股（AAPL/TSLA），不再用设计稿占位 PL00Y。
                      text = if (unsupported) "该代码格式暂不支持；可搜 AAPL / TSLA / 000660 / BTCUSDT"
                            else "检查代码或中文名，或试试 AAPL / TSLA / PYPL"
                     textSize = TS(R.dimen.fs_note)
@@ -2603,8 +1717,7 @@ class FavPanel(
                 })
             })
         }
-        // ② 行按状态建：候选行走新行型 sugRow（三态），自选行仍走原 rowView 调用点。
-        //   ⚠ 遍历的必须是 rankFav 的**结果**（已排序），不是 items 原序（t5 修复 F1）。
+        // 行按状态建：候选行走 sugRow 三态，自选行走 submitRows/createRowShell。遍历必须是 rankFav 的结果（已排序），不是 items 原序。
         show.forEachIndexed { i, it ->
             val st = when {
                 it.s in addedSinceOpen -> SugState.ADDED
@@ -2615,16 +1728,10 @@ class FavPanel(
                 sugRow(it, st, last = i == show.lastIndex,
                     go = {
                         hideResults()
-                        // 2026-10-14 candidate list now exposes Chinese name + market tag,
-                        // pass repo-supported Chinese name to quote page; fallback to symbol.
-                        onPick(it.s, MktSuggest.favName(it.s).ifEmpty { it.s })
+                        onPick(it.s, MktSuggest.favName(it.s).ifEmpty { it.tag.ifEmpty { it.s } })
                     },
                     add = add@{
-                        // ③ 加自选回调：**删掉**现状的 searchInp.setText("") + hideResults()。
-                        //   那两句正是「加成功没有任何可见反馈」的根因（spec §2 痛点 2）。
-                        //   ⚠ 连点防护靠状态形变（下一次重绘该行已不是 Button），不是计数器。
-                        //   下面的守卫沿用现状那句 `if (FavStore.isFav(...)) return` 的语义：
-                        //   重复写入一律挡住（FavStore.add 自己也是幂等的）。
+                        // 加自选回调：删掉 setText("") + hideResults()（那是「加成功没有可见反馈」的根因）。连点防护靠状态形变，不是计数器；重复写入一律挡住（FavStore.add 幂等）。
                         if (st != SugState.ADDABLE) return@add
                         if (FavStore.isFav(act, it.s)) return@add
                         FavStore.add(act, it.s, MktData.symType(it.s))
@@ -2634,14 +1741,8 @@ class FavPanel(
                     })
             )
         }
-        // 内联展示:内容已在上面换好,直接量高度(最高 248dp,沿用原来浮层的口径),
-        // 超了内部滚动。⚠ 2026-10-06 起不再建 PopupWindow ——
-        // 可获焦浮层 show/dismiss 会抢窗口焦点、收软键盘,复用与延后恢复都只是事后补救,
-        // 真机上照样掉。内联容器与输入框同属一个窗口,不产生新的窗口焦点,
-        // 键盘没有被收的理由;无障碍树里也天然可达。
-        // ⚠⚠ 2026-10-28 t2 · 宽度来源改 `sugInnerWidth()`：候选层搬出搜索卡后，它的内宽不再等于
-        //   输入框宽度（候选层离屏边 16dp，输入框 20dp）⟹ 拿 searchInp.width 会让 sugScroll 比
-        //   卡面窄 8dp、行内右对齐元素也跟着短一截。见 sugInnerWidth 的注释。
+        // 内联展示：内容已在上面换好，直接量高度（最高 248dp），超了内部滚动。不再建 PopupWindow（抢焦点、收软键盘，真机照样掉）。
+        // 宽度来源改 sugInnerWidth()：候选层离屏边 16dp、输入框 20dp，拿 searchInp.width 会让 sugScroll 窄 8dp。
         val w = sugInnerWidth()
         if (w <= 0) return
         sugScroll.measure(
@@ -2655,9 +1756,7 @@ class FavPanel(
         lp.height = h
         sugScroll.layoutParams = lp
         if (sugScroll.parent == null) sugBox.addView(sugScroll)
-        // 展开摊平：自选列表滑下去，不是闪下去（2026-10-14 用户真机要求补动效）。
-        // 首次出现走「高度 0→h + 内容淡入」；已在屏上（打字刷新 / 加自选后原位重绘）
-        // 只补高度差，内容保持不透明 —— 后者的高度通常不变，等价于原地刷新。
+        // 展开摊平：自选列表滑下去，不是闪下去。首次出现走「高度 0→h + 内容淡入」，已在屏上只补高度差、内容保持不透明。
         if (sugBox.visibility != View.VISIBLE) {
             applySugHeight(0)
             sugBox.visibility = View.VISIBLE
@@ -2682,16 +1781,14 @@ class FavPanel(
         }
         val r = Runnable {
             val gen = ++fsGen
-            // ① 本地即时：内置离线目录（中文名/代码/英文名子串），零网络。
+            // ① 本地即时：内置离线目录，零网络。
             val local = MktSuggest.favLocal(q)
             showResults(local, q)
-            // ② 远端补充：**美股或加密二选一**（一次搜索只打一家，见 MktSuggest.remote）。
-            //    三段并联全部删除 —— 那是"多源兜底链"，正是本轮要消灭的东西。
+            // ② 远端补充：美股或加密二选一（一次搜索只打一家）；三段并联全部删除（多源兜底链，本轮要消灭的东西）。
             Thread {
                 val remote = MktSuggest.remote(q)
                 if (gen != fsGen) return@Thread
-                val all = (local + remote.filter { x -> local.none { it.s == x.s } })
-                    .distinctBy { it.s }
+                val all = MktSuggest.mergeCandidates(local, remote)
                 act.runOnUiThread {
                     if (gen != fsGen) return@runOnUiThread
                     showResults(all, q)
@@ -2704,19 +1801,15 @@ class FavPanel(
 
     init {
         paintSortHeads()
-        // 三键互斥, 都走 cycleSort 的两态（稿 L358）; 无 ratio 特判。
+        // 两个现役列头各管自己的两态切换，互不牵连。
         sortDist.setOnClickListener { cycleSort("dist") }
-        sortGain.setOnClickListener { cycleSort("gain") }
-        sortRatio.setOnClickListener { cycleSort("ratio") }
+        sortStep.setOnClickListener { cycleSort("step") }
         searchInp.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) = scheduleSearch()
         })
-        // 失焦150ms后收候选(对标稿子blur,让位于＋/点选)。
-        // ⚠ 2026-10-06 内联化之后判据回到最简:输入框没焦点才收。
-        //   PopupWindow 时代需要同时看「浮层自己有没有焦点」,是因为浮层 show 会抢焦点、
-        //   输入框失焦是正常状态;内联容器不产生新的窗口焦点,不存在这个问题。
+        // 失焦 150ms 后收候选。内联化后判据最简：输入框没焦点才收（PopupWindow 时代需同时看浮层有没有焦点，现已不存）。
         searchInp.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) {
                 handler.postDelayed({
@@ -2735,32 +1828,8 @@ class FavPanel(
             } else false
         }
         repaint()
-        // ⚠ 2026-10-09 **这里不再发起刷新**。本面板在 MainActivity.onCreate 里就被构造
-        //   （早于 showTab），若在此刷一轮，则**进程一启动就打一轮** —— 而用户裁定的是
-        //   「只在**进程内首次进入自选**刷新一次」。首轮真抓已收进 onShow()（见那里的注释②）：
-        //   起在自选页时 showTab(startTab) 立刻就会调 onShow()，不会漏刷；
-        //   起在别的页时那一轮**本来就不该打**（28 品种 × 1~2 腿，白撞东财限流）。
+    // 这里不再发起刷新：面板在 MainActivity.onCreate 里就被构造，进程一启动就打一轮违背了「只在进程内首次进入自选刷新一次」。
+    // 首轮真抓已收进 onShow()；起在别的页时那一轮本来就不该打（28 品种 × 1~2 腿，白撞东财限流）。
     }
 
-    /* 墓碑 · 2026-10-28 t2 · `applyLastRowOutline(root)` 已删除（原第 2760-2787 行）。
-     *   它当年给「末片」补一层凸形 outline，好让 elev_row 的阴影只落在最后一行下沿、
-     *   不落到片间接缝里。Oct-28 稿的自选行**不抬升、不圆角**（`.fav-row { box-shadow: none }`
-     *   + 无 border-radius）⟹ 没有阴影要塑形，这段连同行抬升一起退役。
-     *   ⚠ 它同时把父链的 clipChildren / clipToPadding 打开，那是给阴影留画布用的；
-     *     现在行不再画阴影，也没有别的地方依赖那两个标记。 */
-
-    companion object {
-        // ⚠ 2026-10-10 这里原有两个成员，**已删**（用户当天裁定「切页不刷」的连带清理）：
-        //   · `MISS_REFETCH_GAP_MS`（60s 限流闸）—— 只被 onShow ③「按缺值补刷」那条路径读；
-        //   · `lastMissFetchAt`（每品种最近一次补刷尝试时刻）—— 只被那条路径读写。
-        //   路径删了，两者都没有任何引用点 ⟹ 按"不留死代码"清掉。删它们**不影响**首轮真抓
-        //   （onShow ②）与其它刷新入口：那两个成员从没参与过那些路径。
-        //   ⚠ 别因为"看着像限流保护"就加回来 —— 切页已经不发请求，没有需要限流的对象了。
-        //   裁定原文与完整理由见 onShow() ②③ 的墓碑注释。
-        // ⚠ 2026-11-02 又清了三个（同一原因：自选页不再取数 ⟹ 它们全都没有读者）：
-        //   · `FAV_PULL_MS`（进页陈旧闸的周期）
-        //   · `lastDistPullAt`（上一轮刷新完成时刻）
-        //   · `firstRoundDone`（进程内首次进页真抓一轮的标记）
-        //   取数现在只由 `MainActivity.autoPull`（前台每 5 分钟，与页面无关）驱动。
-    }
 }

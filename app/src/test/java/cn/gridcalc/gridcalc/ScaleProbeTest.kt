@@ -6,14 +6,8 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * 口径探针：量出 Paparazzi 本次的 dp → px 实际比例。
- *
- * 这个比例**必须**与真机一致（1080×2400 @440dpi = 2.75×），否则：
- *  ① Paparazzi 的 golden 与真机截图不能逐像素比（差一个缩放因子）；
- *  ② 「App 跑在什么屏上」这件事在测试环境里是失真的。
- *
- * 量法：探针布局里有一块 100dp×100dp 的纯红方块，量出图里红色像素的宽度 ÷ 100。
- * 配套脚本：toolchain/paparazzi/scale_probe.py
+ * 口径探针：量 Paparazzi 本次 dp → px 实际比例，须与真机一致（2.75×），否则 golden 不能与真机逐像素比。
+ * 量法：100dp 红方块在图中的像素宽 ÷ 100；配套脚本 toolchain/paparazzi/scale_probe.py。
  */
 class ScaleProbeTest {
     @get:Rule

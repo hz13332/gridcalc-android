@@ -1,29 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  t254 稿 L802-813 底部动作面板(替代系统 AlertDialog)。
-
-  稿 L802  遮罩  inset 0, rgba(0,0,0,.55), zIndex 60, 点遮罩关闭
-  稿 L803  面板  背景 稿的 bg 色, 圆角 16 16 0 0(只圆上面两角), padding 24 20 28
-  稿 L804  标题  T.title + 600 + ink        「清空全部 N 条记录？」
-  稿 L805  正文  T.title + ink2 + 上边距 12 + 行高 1.6
-                「此操作不可撤销。已导出的 CSV 不受影响。」
-  稿 L806  按钮行  横排, 间距 12, 上边距 24
-  稿 L807  左  弹性 1, 居中, 上下 15, 1px 描边, 圆角 8    取消
-  稿 L808       取消字色 ink2（第二档灰）
-  稿 L809  右  弹性 1, 居中, 上下 14, 圆角 8, 背景色 跌红, 白字  清空
-  稿 L810       清空字重 600
-
-  t9/N4 两条修正（2026-09-30，均按稿逐字回改）：
-  1) 取消原来用 ?attr/colorInk（第一档），稿 L808 用的是 ink2，改为 colorSub。
-     色值对照见 attrs.xml 头注：ink2 浅色 L0.455 = colorSub #53575F，深色 L0.705 = #9CA0A8。
-  2) 清空原来没有字重，稿 L810 是 fontWeight:600，补 android:textStyle=bold。
-     Android 只有 normal/bold 两档，600 无原生对应，取 bold 为稿侧最接近的一档。
-  按钮文案由 MainActivity.showPanel 的 okText 运行期赋值，布局里的字只是兜底，未改。
-  2026-10-21 t46（R-18 处置② 有稿出处 ⟹ 1:1 返工）：取消 上下 15dp、清空 上下 14dp（原 14.3/13.4 = 稿值 ×0.9539 旧折算产物）；稿出处 B-标杆迁移.html:807-810。
-  变量对照(色表已核: 稿三级灰 = colorInk / colorSub / colorFaint):
-    bg   -> colorCanvas   ink  -> colorInk   ink2 -> colorSub
-    line -> colorBorder   dn   -> colorRed
--->
+<!-- t254 稿 L802-813 底部动作面板(替代系统 AlertDialog)。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/panel_mask"
     android:layout_width="match_parent"
@@ -80,13 +56,7 @@
                 android:textColor="?attr/colorSub"
                 android:textSize="@dimen/fs_title" />
 
-            <!-- ⚠ 2026-10-16 t49（方向 B token 层的收尾）：危险实底（跌红）之上的字色改接
-                 **?attr/colorOnDanger**（浅 #FFFFFF / 深 #0A0D12 深墨）。改前挂的是
-                 ?attr/colorOnPrimary（两套主题都是白）—— 深色白字压方向 B 的 down #FF7A72
-                 只有 2.54:1、压 v1 的 #E94C44 也只有 3.76:1，均不过 AA 4.5；换深墨后压
-                 #FF7A72 = **7.67:1**（本机复算）。依据：交接_方向B.md §5.1-② / 裁定书 F-5 同族。
-                 **共享的 colorOnPrimary 一字未动**（它仍是主色实底的字色，两套都必须是白）。
-                 ⚠ 本文件其余部分留给 t53（计算屏拆 B1），本任务只改这一处字色引用。 -->
+                        <!-- 2026-10-16 t49（方向 B token 层的收尾）：危险实底（跌红）之上的字色改接 **?attr/colorOnDanger**（浅 #FFFFFF / 深 #0A0D12 深墨）。 -->
             <TextView
                 android:id="@+id/panel_ok"
                 android:layout_width="0dp"

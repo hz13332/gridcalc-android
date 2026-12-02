@@ -1,12 +1,10 @@
 package cn.gridcalc.gridcalc
 
 import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -18,30 +16,10 @@ import android.widget.LinearLayout
 
 
 /**
- * 行情页周期切换轨道（周线 / 月线 / 季线）。
+ * 行情页周期切换轨道（周线/月线/季线）：药丸是单一自绘底（onDraw 画在子 View 之下），移动而不是闪跳。
  *
- * ⚠⚠ 2026-11-04 用户裁定「我需要你设计一些他的动画」——**这是新设计，稿里原来零动画**
- *   （`theme.css` 的分段器只有 `:active` 改字色，没有任何 transition/animation；
- *     此前 App 里那个按下抬升是 `android:Theme.Material` 给 Button 白送的，已随本次改造移除）。
- *
- * 【为什么要把药丸从「每个按钮自己的底」改成「轨道上的一颗共享药丸」】
- *   分段器的选中态本质是**一个东西在三个位置之间移动**（同一个药丸），不是三块各自换底色。
- *   只有把它做成单一可绘制的对象，才能得到「连续移动」而不是「原地闪现」——
- *   这正是 `ui-animation` 的核心原则 *prefer continuity over teleportation*。
- *   ⚠ 做法是**自绘**（onDraw 画在子 View 之下）而不是加一个 overlay View：
- *     · 子 View 负责文字与点击，药丸只负责底，层序天然正确（底在文字下）；
- *     · 不引入额外 View 层级、不动 `mkt_tf_row` 的 LinearLayout 契约（单测按 LinearLayout 取它）。
- *
- * 【动效口径】（数值取自稿的 motion token，不另造一套）
- *   · 药丸滑移  180ms  `cubic-bezier(0.2, 0.8, 0.2, 1)`（稿 `--dur-2` / `--ease`）
- *   · 文字换色  150ms  同曲线（字重 400↔600 不可插值，靠换色与位移一起盖住跳变）
- *   · 按压反馈  按下 90ms / 抬起 140ms，缩放 0.97（稿 `--dur-1=120ms` 同量级）
- *   · 阴影      `elev_1` 的等价画法：dy=1dp、blur=3dp、rgba(16,24,40,.10)（深色无阴影）
- *   · 降低动效  系统「动画时长缩放 = 0」时 ValueAnimator 自动按比例归零 ⟹ 直接跳位，无需特判
- *
- * 【阴影为什么自己画】`elevation` 依赖 HWUI 阴影，本机模拟器（`ro.hardware.egl=emulation`）
- *   实测连 20dp 都画不出来；用 `Paint.setShadowLayer` 则在软件/硬件两种渲染器下一致可见，
- *   也正好满足稿的「浅色有 elev-1 / 深色 none」。
+ * 动效取稿 motion token：滑移 180ms cubic-bezier(.2,.8,.2,1)、文字换色 150ms、按压 90/140ms 缩 0.97。
+ * 阴影用 Paint.setShadowLayer（elevation 在本机 emulator 上画不出），浅色 elev_1 / 深色无。
  */
 class SegTrack @JvmOverloads constructor(
     ctx: Context,
@@ -70,7 +48,7 @@ class SegTrack @JvmOverloads constructor(
     private val textAnims = mutableListOf<Animator>()
     private val argb = ArgbEvaluator()
 
-    /** 无阴影（深色）时置 false；颜色由 [setPillColors] 注入，避免在本类里写死主题值。 */
+    /** 无阴影（深色）时置 false；颜色由 [setPillColors] 注入，不写死主题值。 */
     private var withShadow = true
 
     init {
@@ -92,10 +70,7 @@ class SegTrack @JvmOverloads constructor(
     private fun shadowBlur(): Float = 3f * resources.displayMetrics.density
     private fun shadowDy(): Float = 1f * resources.displayMetrics.density
 
-    /**
-     * 把药丸移到第 [index] 段。
-     * @param animate false 用于首次布局（不该有入场动画：用户没有触发过任何动作）。
-     */
+    /** 把药丸移到第 [index] 段；animate=false 用于首次布局（用户没触发过动作，不该有入场动画）。 */
     fun moveTo(index: Int, animate: Boolean) {
         if (index !in 0 until childCount) return
         pendingIndex = index
@@ -151,7 +126,7 @@ class SegTrack @JvmOverloads constructor(
         canvas.drawPath(pillPath, pillPaint)
     }
 
-    /** 文字换色（150ms 交叉），字重直接切换——字重不可插值，只能靠颜色与药丸位移一起盖住跳变。 */
+    /** 文字换色（150ms 交叉），字重直接切换：字重不可插值，靠换色与位移盖住跳变。 */
     fun animateTextColors(buttons: List<Button>, selected: Int, ink: Int, ink2: Int) {
         textAnims.forEach { it.cancel() }
         textAnims.clear()
@@ -196,12 +171,5 @@ class SegTrack @JvmOverloads constructor(
                 false
             }
         }
-    }
-
-    /** 可选：把动画结束后的清扫做得干净（本类目前不持有外部引用，保留钩子便于将来扩展）。 */
-    fun cancelAll() {
-        pillAnim?.cancel()
-        textAnims.forEach { it.cancel() }
-        textAnims.clear()
     }
 }

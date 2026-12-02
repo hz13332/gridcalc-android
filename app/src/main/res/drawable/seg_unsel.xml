@@ -1,9 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 分段器**未选中段**。
-     2026-10-16 t49 · 方向 B §2.4-3.6：未选段无底无框（轨道色透出来），
-       字色 ink-sub/500；按压反馈是**字色**（theme.css §6.4 末行 `:active { color: var(-ink) }`）
-       ⟹ 底在常态与按压态都是透明（改前的 pressed → colorBorder 是 v1 的按压口径，已退役）。
-     段与段零间距，靠轨道（seg_box / seg_frame）的面层差收口，不再靠 1px 描边。 -->
+<!-- 分段器**未选中段**。 2026-10-16 t49 · 方向 B §2.4-3.6：未选段无底无框（轨道色透出来）， 字色 ink-sub/500； -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="@android:color/transparent" />

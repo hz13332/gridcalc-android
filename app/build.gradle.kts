@@ -19,16 +19,11 @@ plugins {
  *   ⟹ 两者都无 → 报错，**不静默回落到明文**（静默回落等于没改）。
  */
 fun secret(key: String): String? {
-    // 2026-11-05 修：调用点传的 key 自带 `gc.` 前缀（"gc.storePassword"），直接拼会得到
-    //   GC_GC_STOREPASSWORD —— 永远对不上；本机有 local.properties 掩盖了这一点，
-    //   CI 里没有该文件就变成构建期「缺少签名口令」。先剥前缀再拼。
+    // 调用点传入的 key 自带 `gc.` 前缀，直接拼会得到 GC_GC_STOREPASSWORD ⟹ 先剥前缀再拼。
     val envName = "GC_" + key.removePrefix("gc.").replace(".", "_").uppercase()
     System.getenv(envName)?.let { return it }
     val lp = rootProject.file("local.properties")
     if (!lp.exists()) return null
-    // ⚠ 手写解析而不是 java.util.Properties —— Kotlin DSL 里 `java` 会被解析到
-    //   Gradle 的 java 扩展，`java.util.Properties()` 编译期报 `Unresolved reference: util`
-    //   （顶层与 android{} 内都试过，都不行）。手写只有三行，且不引入任何 import。
     for (raw in lp.readLines()) {
         val line = raw.trim()
         if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
@@ -42,13 +37,15 @@ fun secret(key: String): String? {
 
 android {
     namespace = "cn.gridcalc.gridcalc"
-    // 2026-10-21：33 → 34 —— Paparazzi 1.3.4 的 layoutlib 是 API 34（compileSdk 33 会被拦）
+    // compileSdk 34：Paparazzi 1.3.4 的 layoutlib 是 API 34，33 会被拦。
     compileSdk = 34
 
     defaultConfig {
         applicationId = "cn.gridcalc.gridcalc"
         minSdk = 26
-        targetSdk = 33
+        // targetSdk 34（Play 新提交下限已是 34）。**改代码时保持不踩 A14 强制项**：
+        //   无后台任务/前台服务 · 全仓无 registerReceiver · 无精确闹钟 · intent 全显式 · 导出走 MediaStore。
+        targetSdk = 34
         // 版本号规则(用户定):主版本由用户定;第三位由队长按次递增;第二位逢十进一。
         // V4.1.1 = 东财单源修复 + 根数15下限提示 + 行情页落盘留底 + 自选三列排版 + 多源竞速反限流
         // V4.2   = 本轮：保存/恢复按品种打通（recLoad 复位 + 换品种清空 + 回填防时序崩溃）
@@ -97,7 +94,13 @@ android {
         //   versionName 仍是用户裁定的 4.6，**没降**；versionCode 用户不可见，只管覆盖安装。
         //   ⚠ 跳到 41000 而不是 40519：40519 仍可能盖不过手机上已有的号，一次跳够，
         //     保证盖住任何 405xx/406xx-409xx 手工包。CI 的 30000+run 要 run>11000 才追平（远期再收）。
-        versionCode = if (ciRun != null) 30000 + ciRun else 50600
+        // V6.4（2026-11-28 用户裁定「两列排序箭头统一为三角」）：
+        //   距支撑 / 步长阈值两列表头共用 ▲/▼，只靠颜色区分活动态；旧非活动列 ⇅ 删除。
+        //   versionCode 60300 → 60400，与已发布 6.3 区分，保证覆盖安装。
+        // V6.4.1（2026-11-28 用户裁定「发正式包版号 6.4.1」）：
+        //   分段吸筹数量精度全品种统一 3 位（黄金与币安均价/保证金对齐）。
+        //   versionCode 60400 → 60401，保证覆盖安装。
+        versionCode = if (ciRun != null) 30000 + ciRun else 60405
         // ⚠ **版本号唯一来源**：Release 名与 tag 都是 v{versionName}（见 .github/workflows/build-apk.yml）。
         //   已发布序列：4.1 → 4.2.1 → 4.3 → 4.3.1 / 4.3.2 / 4.3.3 → 4.4 ⟹ 本次发 **4.5**。
         //   2026-10-05 用户裁定升到 4.5（4.4 与已发布的包重号，同版本名下两个不同包难追溯）。
@@ -148,7 +151,47 @@ android {
         //          ④ 计算页：保存/清空结果显示为按钮内「已保存」/「已删除」（1.6s 弹回）、
         //             按钮加按下/抬起缩放动效、去掉方角阴影
         //          ⑤ 爆仓价数字与红框统一按屏上「爆仓线」判定：未超过 = 绿字无框，超过 = 红字红框
-        versionName = "5.6"
+        // V5.7（2026-11-17 用户裁定「把版号改为 5.7」）：行情与支撑口径收口
+        //          ① 支撑选取与破位判定统一由 SupSkip/SupProfile owner 维护；此处只记录版本。
+        // V5.8（2026-11-23 用户裁定「把版号改为 5.8」）：A股/港股接入腾讯行情
+        //          ① 新增 A股（SH/SZ/BJ 前缀）与港股（1–5 位代码或 HK 前缀）腾讯行情路由，
+        //             恢复 CNY/HKD 折美元；纯六位数字仍按韩股识别，收藏搜索不再走 Nasdaq 搜索
+        //          ② 保留美股、韩股既有路由不动；Tencent K 线解析遇到「存在但格式错误」的
+        //             成交额字段直接拒绝，不静默转 0（避免无效数据污染网格计算）
+        //          ③ 本次只升版号，versionCode 同步 50700 → 50800（覆盖安装不被判降级）
+        // V6.0（2026-11-25 用户裁定「把版号改为 6.0」：本轮两个数据链路的缺陷修复）
+        //          ① **行情页「退出再进还是旧数据」**：重入时若屏上数据已超过 5 分钟缓存年龄，
+        //             强制重取一批新 K 线；取不到时显示「上次取到的数据 · N 分钟前」，不假装新鲜。
+        //          ② **行情页点「确认」后自选行显示「—无源」**：确认时自选页不可见，
+        //             而刷新判据把整轮活丢掉 → 新窗口键没有任何派生值 → 该行只能画「—无源」
+        //             （而行情页数据是好的）。判据改为：**只有面板销毁**才整轮作废，
+        //             「页面不可见」只挡**画**不挡**算**；零网络的本地派生照算，算完进缓存。
+        //          ③ versionCode 同步 50900 → 60000（跨大版本，覆盖安装不被判降级）
+        // V6.1（2026-11-26 用户裁定「把版号改为 6.1」：全 app 行情统一拉取 + 分发）
+        //          ① **全 app 只剩一个行情取数口**：MainActivity.autoPullTick 每 5 分钟跑一轮，
+        //             一轮里统一拉取（自选行 ∪ 行情页当前品种），写进同一份缓存，再分发给行情页与自选页；
+        //             行情页不再有「要用就拉」的自取路径（MktPanel.onUnifiedDataReady 只重画，不发请求）。
+        //          ② **距支撑按盘中最新价重算**：自选行用实时成交价算距离并标注「实时」，
+        //             不再拿上一批收盘价冒充；支撑线本身的判定口径仍用收盘价（未改）。
+        //          ③ **盘中数据落盘**：K 线批次 / 实时报价 / 距支撑派生分别落盘
+        //             （gridcalc_mk_v1 / gridcalc_live_v1 / gridcalc_dist_v1），杀进程后重进不回退。
+        //          ④ versionCode 同步 60000 → 60100（覆盖安装不被判降级）
+        // V6.2（2026-11-26 用户裁定「支撑线只留一条」：双支撑 ⟹ 单支撑，爆仓线改口径）
+        //          ① **行情页只画一条支撑线**：原「第一支撑 / 第二支撑」双线取消，只显示「支撑位」；
+        //             支撑的判定规则未变（腰斩法 + 档位下沿 + 吸附谷底）；「跳过第一支撑」开关保留，
+        //             往下判定不出下一条时提示用户（不要求必须两条支撑）。
+        //          ② **爆仓线改口径**：不再等于第二支撑 ⟹ = 支撑价 × (1 − 该品种步长阈值 × 3)。
+        //          ③ **自选页只留「距支撑」**：删除「距离比」「收益率」两列。
+        //          ④ **分段计算页**：区间下限联动唯一支撑线，区间上限改手动填写。
+        //          ⑤ versionCode 同步 60100 → 60200（覆盖安装不被判降级）
+        // V6.3（2026-11-28 用户裁定「自选页加步长阈值排序」：加一列排序列，其余口径不动）
+        //          ① **自选页新增步长阈值排序**：表头「距支撑」「步长阈值」两键并列，一键一态
+        //             （点一下降序，再点升序）；阈值只读**已落盘**的值（当天缓存优先，
+        //             其次最近一次成功的值）—— 排序**不出网**，不触发取数。
+        //          ② **没有阈值的行沉底**：某品种还没取到步长阈值时，升降序下都排在最后。
+        //          ③ 旧「距离比」「收益率」排序键仍统一迁到「距支撑」降序。
+        //          ④ versionCode 同步 60200 → 60300（与已发布的 6.2 区分，覆盖安装不被判降级）
+        versionName = "6.4.1"
     }
 
     // ⚠⚠⚠ 2026-10-03 **签名口令移出源码，改走环境变量**（用户裁定，从仓库移除密钥）。
@@ -193,7 +236,12 @@ android {
             signingConfig = signingConfigs.getByName("shared")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = signingConfigs.getByName("shared")
         }
     }

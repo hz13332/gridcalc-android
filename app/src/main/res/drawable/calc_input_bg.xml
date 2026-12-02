@@ -1,15 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 计算屏「参数格」**容器内输入体**的底（保证金 / 最低价 / 最高价 / 触发价 / 网格数量 / 每格数量 / 杠杆倍率）。
-     ⚠ 2026-10-29 t33：**两态全透明**（只有 transparent 的 solid，没有 stroke）。
-       聚焦高亮已按稿搬到**格子容器**：drawable/calc_cell_bg_focus，由 MainActivity 的 focus listener
-       在获焦/失焦时切换容器的 background。稿的 `:focus-within` 要的是「整格亮」，不是「输入体自己画框」；
-       把框留在输入体上就会变成「灰格子里飘着一个白底蓝框小盒子」（用户 2026-10-29 报的「很丑」正是此）。
-     ⚠ 本件仍然保留（不删、也不改成 @null）：7 个输入框都在引用它；改成 @null 会让 EditText 落回
-       平台默认的下划线底，而透明 shape 明确表达「这里不画任何东西」。
-     ⚠ 只留 transparent 的 solid、**不写 transparent stroke**：写透明描边会让对比度闸把描边读成
-       「等于自身底色」= 1.00:1（本仓既已登记的口径坑）。
-     历史：2026-10-16 t53 本件是「常态透明 + 聚焦 colorCard/accent/r10」的两态 selector；
-       2026-10-28 t1 复核时值未改、只补了定位表；2026-10-29 t33 把聚焦那一支整段删除。 -->
+<!-- 计算屏「参数格」**容器内输入体**的底（保证金 / 最低价 / 最高价 / 触发价 / 网格数量 / 每格数量 / 杠杆倍率）。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="@android:color/transparent" />
