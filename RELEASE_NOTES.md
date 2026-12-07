@@ -1,16 +1,25 @@
-# GridCalc v6.4.5 更新说明
+# GridCalc v6.4.6 更新说明
 
-发布日期：2026-12-02  
-版本：versionName **6.4.5**（versionCode 60409）  
+发布日期：2026-12-07  
+版本：versionName **6.4.6**（versionCode 60410）  
 包名 / applicationId：`cn.gridcalc.gridcalc`（未改，同签名可覆盖安装）
 
 ## 变更
+
+- 步长阈值按品种分档：统一取近 401 根日收盘形成的 400 个绝对日涨跌幅，再按品种取降序名次。
+  - BTC（base=BTC，如 `BTCUSDT`）：**第 20 大**，落盘键 `gridcalc_step_btc20`。
+  - 大宗商品与贵金属（`cmdty` / `gold` / `silver`，如 `NG00Y` / `XAUUSD` / `XAGUSD`）：**第 30 大**，落盘键 `gridcalc_step_cmdty30`。
+  - 其余品种（股票等）：仍为第 40 大，沿用 `gridcalc_step_v2`。
+- 换键后旧口径值当天即作废重算，不会新旧混用。
+- Android 单元测试全绿（`:app:testDebugUnitTest` 8/8）；模拟器实测：BTCUSDT 5.21%、XAUUSD 2.88%、XAGUSD 6.06%。
+
+## 历史：v6.4.5 变更（2026-12-02）
 
 - 计算页「分段吸筹」标题下那行小字再去掉两个字：副标题只留品种代码本身（`XAUUSD`），前面的「品种」二字去掉。
   - 改动位置：`MainActivity.segSymLabel()`；未绑定品种时副标题写 `未绑定`。
   - 做空时那句「做空暂不联动行情价格，区间请手动填写」**保留**：它是功能提示，不是装饰文案。
 
-## 质量
+## 质量（v6.4.5 记录）
 
 - 模拟器（Android 14 / API 34）装机实测：视图树里该行只剩 `XAUUSD`，无残留文案、无空行。
 - 正式包与历史各版同一把签名钥匙、versionCode 逐版递增 ⟹ 可直接覆盖安装。
@@ -23,9 +32,9 @@
 
 ## 安装
 
-- 资产：`GridCalc-release-6.4.5-60409.apk`（本地正式包，与本 Release 的 tag 同源）。
+- 资产：`GridCalc-release-6.4.6-60410.apk`（本地正式包，与本 Release 的 tag 同源）。
 - 同签名 + versionCode 递增 ⟹ 直接覆盖安装，不用卸载（卸载会丢自选和设置）。
-- 命令行：`adb install -r GridCalc-release-6.4.5-60409.apk`
+- 命令行：`adb install -r GridCalc-release-6.4.6-60410.apk`
 
 # GridCalc v6.4.4 更新说明
 

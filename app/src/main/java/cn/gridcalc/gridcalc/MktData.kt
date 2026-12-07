@@ -1723,16 +1723,20 @@ private fun raceOk(
     }
 
     /**
-     * 口径：400 个日涨跌幅（不是 400 根收盘）⟹ 需 401 根收盘，降序取第 40 大。
-     * 勿读成「最近 400 根收盘」：那样只有 399 个涨跌幅，第 40 大会偏小（hk01810 差 1 格）。
+     * 口径：400 个日涨跌幅（不是 400 根收盘）⟹ 需 401 根收盘，降序取第 40 大；BTC 第 20 大，大宗/贵金属第 30 大。
+     * 勿读成「最近 400 根收盘」：那样只有 399 个涨跌幅，名次会偏小（hk01810 差 1 格）。
      */
     private const val STEP_CLOSES = 401
     private const val STEP_CHANGES = STEP_CLOSES - 1
     private const val STEP_RANK = 40
+    /** BTC 专属（base=BTC 的交易对）：同样 400 个绝对日涨跌幅，降序取第 20 大。 */
+    private const val STEP_RANK_BTC = 20
+    /** 大宗商品与贵金属（cmdty/gold/silver）：同样 400 个绝对日涨跌幅，降序取第 30 大。 */
+    private const val STEP_RANK_CMTY = 30
     /** 取数按 500 根请求，给 401 根收盘留节假日余量；常规调用仍传 FETCH_N=240。 */
     private const val STEP_BARS = 500
 
-    fun stepThreshold(closes: List<Double>?): Double? {
+    fun stepThreshold(closes: List<Double>?, rank: Int = STEP_RANK): Double? {
         if (closes == null || closes.size < STEP_CLOSES) return null
         val c = closes.takeLast(STEP_CLOSES)
         val a = ArrayList<Double>(STEP_CHANGES)
@@ -1742,8 +1746,24 @@ private fun raceOk(
             a.add(abs(c[i] / p - 1.0))
         }
         a.sortDescending()
-        val rank = a[STEP_RANK - 1]
-        return if (rank > 0.0) rank else null
+        val picked = a[rank - 1]
+        return if (picked > 0.0) picked else null
+    }
+
+    /** BTC 专属口径（base=BTC，如 BTCUSDT/BTCUSD）；ETHBTC 这类 BTC 计价对不算 BTC。 */
+    fun isBtcStepSymbol(sym: String): Boolean =
+        symType(sym) == "crypto" && splitBaseQuote(sym).first == "BTC"
+
+    /** 大宗与贵金属：cmdty（*00Y）/ gold（XAU 等）/ silver（XAG 等）。 */
+    fun isCommodityStepSymbol(sym: String): Boolean = when (symType(sym)) {
+        "cmdty", "gold", "silver" -> true
+        else -> false
+    }
+
+    private fun stepRank(sym: String): Int = when {
+        isBtcStepSymbol(sym) -> STEP_RANK_BTC
+        isCommodityStepSymbol(sym) -> STEP_RANK_CMTY
+        else -> STEP_RANK
     }
 
     /**
@@ -1833,7 +1853,7 @@ class StepR(val v: Double?, val why: String) {
     private fun stepCompute(code: String): StepR {
         return try {
             val cs = stepCloses(code)
-            val v = stepThreshold(cs)
+            val v = stepThreshold(cs, stepRank(code))
             // 只有数据真到手（含「到手但不够」）才按 24h 缓存；一条腿都没成必须 ok=false，让 30s 失败 TTL 生效。
             STEPTD[stepKey(code)] = StepT(v, System.currentTimeMillis(), cs != null)
             trimConcurrentMap(STEPTD, STEPTD_MAX)
@@ -2082,17 +2102,26 @@ class StepR(val v: Double?, val why: String) {
         // 阈值每天只更新一次，必须落盘：只做内存 TTL 的话杀进程再开就重算，屏上会无故跳一次。
         // 键 v2：口径 = 401 根日收盘 → 400 个绝对日涨跌 → 第 40 大；换键让旧口径值当天即作废重算。
         private const val SP_STEP = "gridcalc_step_v2"
+        // BTC 改第 20 大后必须作废第 30 大与 v2 旧值；单独换键，其它品种缓存不动。
+        private const val SP_STEP_BTC = "gridcalc_step_btc20"
+        // 大宗/贵金属改第 30 大后必须作废 v2 的第 40 大旧值；单独换键，股票与 BTC 缓存不动。
+        private const val SP_STEP_CMTY = "gridcalc_step_cmdty30"
+        private fun stepSp(sym: String): String = when {
+            isBtcStepSymbol(sym) -> SP_STEP_BTC
+            isCommodityStepSymbol(sym) -> SP_STEP_CMTY
+            else -> SP_STEP
+        }
         // 键 v2：口径换成全时段盘中最高；不换键旧值会顶着新代码压屏，要等明天才重算。
         private const val SP_PRED = "gridcalc_pred_v2"
 
-        fun stepSave(sym: String, day: String, v: Double) = dayPut(SP_STEP, sym, day, v)
-        fun stepLoad(sym: String, day: String): Double? = dayGet(SP_STEP, sym, day)
+        fun stepSave(sym: String, day: String, v: Double) = dayPut(stepSp(sym), sym, day, v)
+        fun stepLoad(sym: String, day: String): Double? = dayGet(stepSp(sym), sym, day)
 
     /**
      * 最近一次成功算出的值（不限当天）：当天取数失败时用它代替 null，屏上不至于「无」。
      * payload 从「日期|值」变「日期|值|旧日期|旧值」—— 只多留一条、占用同量级；老格式两段照样能读。
      */
-        fun stepLoadLast(sym: String): Double? = lastGet(SP_STEP, sym)
+        fun stepLoadLast(sym: String): Double? = lastGet(stepSp(sym), sym)
 
         /** 只取 payload 第一段值，不管是哪天的。 */
         private fun lastGet(sp: String, sym: String): Double? {
